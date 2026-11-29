@@ -1,7 +1,7 @@
 import AppKit
 import PacebarCore
 import SwiftUI
-import UserNotifications
+@preconcurrency import UserNotifications
 
 @main
 @MainActor

@@ -2,7 +2,7 @@ import AppKit
 import PacebarCore
 import Foundation
 import Observation
-import UserNotifications
+@preconcurrency import UserNotifications
 import os
 
 /// The real Keychain read: `/usr/bin/security`. A Keychain prompt keeps it running until
