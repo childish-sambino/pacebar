@@ -39,10 +39,13 @@ public struct UsageRow: Equatable, Sendable, Identifiable {
     public var isSpend: Bool
     /// Whole dollars used, like "$271", for the menu bar label of a spend-only account.
     public var labelAmount: String?
+    /// A weekly limit that covers one model. The menu bar label can show it in place of the all-models week.
+    public var isScopedWeek: Bool
 
     public init(
         id: String, title: String, role: RowRole, percent: Double, resetsAt: Date? = nil, level: Level? = nil,
-        detail: String? = nil, windowLength: TimeInterval? = nil, isSpend: Bool = false, labelAmount: String? = nil
+        detail: String? = nil, windowLength: TimeInterval? = nil, isSpend: Bool = false, labelAmount: String? = nil,
+        isScopedWeek: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -54,6 +57,7 @@ public struct UsageRow: Equatable, Sendable, Identifiable {
         self.windowLength = windowLength
         self.isSpend = isSpend
         self.labelAmount = labelAmount
+        self.isScopedWeek = isScopedWeek
     }
 
     public func hasReset(now: Date) -> Bool {
@@ -100,26 +104,47 @@ public enum UsageRows {
         // Keep the entry's index so a row with no kind still gets a stable id.
         let entries = (r.limits ?? []).enumerated().filter { $0.element.percent != nil }
         let base = entries.map { _, limit -> (title: String, generic: Bool) in
+            if let model = limit.scopeModel {
+                let weekly = limit.group == "weekly" || limit.kind?.hasPrefix("weekly") == true
+                return ("\(weekly ? "Weekly" : humanize(limit.group ?? limit.kind ?? "Limit")) (\(model))", false)
+            }
             if let kind = limit.kind, let known = knownTitles[kind] { return (known, false) }
             return (humanize(limit.group ?? limit.kind ?? "Limit"), true)
         }
         // Two rows in one group would read the same when either one has a generic title.
         var titles = base.map(\.title)
-        for i in entries.indices {
+        for i in entries.indices where entries[i].element.scopeModel == nil {
             let group = entries[i].element.group
             let sameGroup = entries.indices.filter { entries[$0].element.group == group }
             if sameGroup.count > 1, sameGroup.contains(where: { base[$0].generic }), let kind = entries[i].element.kind {
                 titles[i] = humanize(kind)
             }
         }
+        // The model goes into the id, so each model-scoped week gets its own row and alert
+        // record. An id that repeats gets its occurrence count appended (/2, /3), and the
+        // count keeps going if that id is already taken.
+        var seen = Set<String>()
+        var occurrences = [String: Int]()
+        let ids = entries.map { index, limit -> String in
+            let scope = limit.scopeModel.map { "/\($0.lowercased())" } ?? ""
+            let base = "\(limit.group ?? "limit")/\(limit.kind ?? "\(index)")\(scope)"
+            var count = occurrences[base, default: 0] + 1
+            var id = count == 1 ? base : "\(base)/\(count)"
+            while !seen.insert(id).inserted {
+                count += 1
+                id = "\(base)/\(count)"
+            }
+            occurrences[base] = count
+            return id
+        }
         return entries.enumerated().map { position, entry in
-            let (index, limit) = entry
+            let limit = entry.element
             let percent = limit.percent ?? 0
             let role: RowRole = limit.kind == "session" || limit.group == "session" ? .session : limit.kind == "weekly_all" ? .weekly : .other
             let isSpend = limit.group == "monthly" || limit.kind == "spend"
             let weeklyKind = limit.group == "weekly" || limit.kind?.hasPrefix("weekly") == true
             return UsageRow(
-                id: "\(limit.group ?? "limit")/\(limit.kind ?? "\(index)")",
+                id: ids[position],
                 title: titles[position],
                 role: role,
                 percent: percent,
@@ -128,7 +153,8 @@ public enum UsageRows {
                 detail: detail(role: role, isSpend: isSpend, response: r, locale: locale),
                 windowLength: role == .session ? Window.session : weeklyKind ? Window.week : isSpend ? Window.month(endingAt: limit.resetsAt) : nil,
                 isSpend: isSpend,
-                labelAmount: isSpend ? wholeDollars(r.spend?.used, locale: locale) : nil
+                labelAmount: isSpend ? wholeDollars(r.spend?.used, locale: locale) : nil,
+                isScopedWeek: limit.scopeModel != nil && weeklyKind
             )
         }
     }

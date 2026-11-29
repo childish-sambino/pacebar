@@ -113,6 +113,7 @@ private func liveState(at date: Date) -> UsageViewState {
         .stale: Expected(segments: ["40%", "49%"], level: .normal, dimmed: true),
         .staleCritical: Expected(segments: ["104%", "97%"], level: .critical, dimmed: true),
         .spendOnly: Expected(segments: ["$271"], level: .normal, dimmed: false),
+        .scopedWeekly: Expected(segments: ["40%", "85%"], level: .warning, dimmed: false),
         .loading: Expected(segments: ["…"], level: .normal, dimmed: true),
     ]
 

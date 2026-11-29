@@ -13,13 +13,24 @@ LOG="$HOME/Library/Logs/Pacebar.log"
 DOMAIN="gui/$(id -u)"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-if command -v brew >/dev/null 2>&1 && brew list --formula --versions pacebar >/dev/null 2>&1; then
+# Homebrew may not be on PATH in a minimal shell.
+BREW="$(command -v brew || true)"
+if [ -z "$BREW" ]; then
+    for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+        if [ -x "$candidate" ]; then
+            BREW="$candidate"
+            break
+        fi
+    done
+fi
+
+if [ -n "$BREW" ] && "$BREW" list --formula --versions pacebar >/dev/null 2>&1; then
     echo "Pacebar is installed with Homebrew. Update it with brew upgrade childish-sambino/tap/pacebar, or remove it first with brew services stop pacebar && brew uninstall pacebar." >&2
     exit 1
 fi
 
-if ! xcrun -f swift >/dev/null 2>&1; then
-    echo "Swift toolchain not found. Install Xcode 16 or later." >&2
+if [[ "$(xcode-select -p 2>/dev/null || true)" == *CommandLineTools ]] || ! xcrun -f swift >/dev/null 2>&1; then
+    echo "Install Xcode 16 or later (the Command Line Tools alone don't build Pacebar). If Xcode is installed, select it with sudo xcode-select -s /Applications/Xcode.app." >&2
     exit 1
 fi
 
@@ -53,7 +64,8 @@ while launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; do
 done
 
 # A copy started by hand (not through launchd) would survive bootout and keep the old binary.
-pkill -x Pacebar || true
+# The pattern is this install's path, so a Homebrew-run copy is left alone.
+pkill -f "$APP/Contents/MacOS/Pacebar" || true
 
 mkdir -p "$HOME/Applications"
 rm -rf "$APP"

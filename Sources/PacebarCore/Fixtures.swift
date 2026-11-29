@@ -150,6 +150,20 @@ public enum Fixtures {
      "seven_day_breakdown": null}
     """#
 
+    // Synthetic, built on the shape of a live response's weekly_scoped entries: one per model,
+    // named by scope.model.display_name.
+    public static let scopedWeeklyJSON = #"""
+    {"five_hour": {"utilization": 40.0, "resets_at": "2026-11-28T19:50:00.807167+00:00"},
+     "seven_day": {"utilization": 49.0, "resets_at": "2026-12-02T11:00:00.807189+00:00"},
+     "limits": [
+      {"kind": "session", "group": "session", "percent": 40, "severity": "normal", "resets_at": "2026-11-28T19:50:00.807167+00:00", "scope": null, "is_active": false},
+      {"kind": "weekly_all", "group": "weekly", "percent": 49, "severity": "normal", "resets_at": "2026-12-02T11:00:00.807189+00:00", "scope": null, "is_active": true},
+      {"kind": "weekly_scoped", "group": "weekly", "percent": 85, "severity": "normal", "resets_at": "2026-12-02T11:00:00.807189+00:00", "scope": {"model": {"display_name": "Fable"}}, "is_active": false},
+      {"kind": "weekly_scoped", "group": "weekly", "percent": 82, "severity": "normal", "resets_at": "2026-12-02T11:00:00.807189+00:00", "scope": {"model": {"display_name": "Sonnet"}}, "is_active": false}
+     ],
+     "seven_day_breakdown": null}
+    """#
+
     public enum Scenario: String, CaseIterable, Sendable {
         case normal
         case nearLimit = "near-limit"
@@ -159,6 +173,7 @@ public enum Fixtures {
         case stale
         case staleCritical = "stale-critical"
         case spendOnly = "spend-only"
+        case scopedWeekly = "scoped-weekly"
         case rateLimited = "rate-limited"
         case rateLimitedNoData = "rate-limited-no-data"
         case loading
@@ -202,6 +217,9 @@ public enum Fixtures {
                 .applying(.failure(.offline), at: now, locale: locale)
         case .spendOnly:
             let response = try! UsageResponse.decode(Data(spendOnlyJSON.utf8))
+            return UsageViewState.initial.applying(.success(response), at: recent, locale: locale)
+        case .scopedWeekly:
+            let response = try! UsageResponse.decode(Data(scopedWeeklyJSON.utf8))
             return UsageViewState.initial.applying(.success(response), at: recent, locale: locale)
         case .loading:
             return UsageViewState(isFetching: true)

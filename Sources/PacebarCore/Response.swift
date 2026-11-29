@@ -66,24 +66,53 @@ public struct UsageWindow: Equatable, Sendable, Decodable {
     }
 }
 
+/// The `scope` of a model-scoped limit. Only the model's display name is read.
+struct LimitScope: Decodable {
+    var modelName: String?
+
+    private struct Model: Decodable {
+        var displayName: String?
+
+        enum CodingKeys: String, CodingKey { case displayName = "display_name" }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            displayName = c.lenient(String.self, .displayName)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case model }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        modelName = c.lenient(Model.self, .model)?.displayName
+    }
+}
+
 public struct UsageLimit: Equatable, Sendable, Decodable {
     public var kind: String?
     public var group: String?
     public var severity: String?
     public var percent: Double?
     public var resetsAt: Date?
+    /// The model a model-scoped limit (`weekly_scoped`) covers, from `scope.model.display_name`.
+    public var scopeModel: String?
 
     enum CodingKeys: String, CodingKey {
-        case kind, group, severity, percent
+        case kind, group, severity, percent, scope
         case resetsAt = "resets_at"
     }
 
-    public init(kind: String? = nil, group: String? = nil, severity: String? = nil, percent: Double? = nil, resetsAt: Date? = nil) {
+    public init(
+        kind: String? = nil, group: String? = nil, severity: String? = nil, percent: Double? = nil, resetsAt: Date? = nil,
+        scopeModel: String? = nil
+    ) {
         self.kind = kind
         self.group = group
         self.severity = severity
         self.percent = percent
         self.resetsAt = resetsAt
+        self.scopeModel = scopeModel
     }
 
     public init(from decoder: Decoder) throws {
@@ -93,6 +122,8 @@ public struct UsageLimit: Equatable, Sendable, Decodable {
         severity = c.lenient(String.self, .severity)
         percent = c.lenient(Double.self, .percent)
         resetsAt = c.lenientDate(.resetsAt)
+        let name = c.lenient(LimitScope.self, .scope)?.modelName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        scopeModel = name?.isEmpty == false ? name : nil
     }
 }
 

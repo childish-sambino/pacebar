@@ -15,8 +15,19 @@ source_present=false
 if [ -e "$PLIST" ] || [ -e "$APP" ] || launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
     source_present=true
 fi
+# Homebrew may not be on PATH in a minimal shell.
+BREW="$(command -v brew || true)"
+if [ -z "$BREW" ]; then
+    for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+        if [ -x "$candidate" ]; then
+            BREW="$candidate"
+            break
+        fi
+    done
+fi
+
 brew_present=false
-if command -v brew >/dev/null 2>&1 && brew list --formula --versions pacebar >/dev/null 2>&1; then
+if [ -n "$BREW" ] && "$BREW" list --formula --versions pacebar >/dev/null 2>&1; then
     brew_present=true
 fi
 
@@ -54,5 +65,5 @@ rm -rf "$APP"
 
 echo "Removed Pacebar. Its settings stay in ~/Library/Preferences/io.github.childish-sambino.pacebar.plist (defaults delete io.github.childish-sambino.pacebar removes them)."
 if $brew_present; then
-    echo "Homebrew has pacebar installed too. Remove it with brew services stop pacebar && brew uninstall pacebar."
+    echo "Homebrew has pacebar installed too: start it with brew services restart pacebar, or remove it with brew services stop pacebar && brew uninstall pacebar."
 fi

@@ -167,10 +167,22 @@ public struct UsageViewState: Equatable, Sendable {
         return .fresh
     }
 
+    /// The week the label shows: the all-models week or any model-scoped week, whichever reads
+    /// highest, with a tie going to the all-models week. A week past its reset only counts
+    /// when no other week does, so a stale number never outranks a live one.
+    private func hottestWeek(now: Date) -> UsageRow? {
+        let weeks = rows.filter { $0.role == .weekly || $0.isScopedWeek }
+        let live = weeks.filter { !$0.hasReset(now: now) }
+        let best = live.max { a, b in
+            a.roundedPercent != b.roundedPercent ? a.roundedPercent < b.roundedPercent : a.role != .weekly && b.role == .weekly
+        }
+        return best ?? weeks.first { $0.role == .weekly } ?? weeks.first
+    }
+
     public func label(now: Date) -> LabelModel {
         let freshness = freshness(now: now)
         let session = rows.first { $0.role == .session }
-        let weekly = rows.first { $0.role == .weekly }
+        let weekly = hottestWeek(now: now)
         var labelRows = [session, weekly].compactMap { $0 }
         if labelRows.isEmpty, let first = rows.first { labelRows = [first] }
 

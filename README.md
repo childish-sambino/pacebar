@@ -8,7 +8,7 @@ A macOS menu bar app that shows how much of your Claude Code 5-hour and weekly l
 
 ## What it shows
 
-The menu bar label reads `42% · 18%`, for the 5-hour and weekly limits. An amber pill sits behind a number at 80% and a red pill at 95%. The pill turns into an outline when the numbers are stale. An account with only a monthly spend limit shows dollars used (`$271`) instead.
+The menu bar label reads `42% · 18%`, for the 5-hour limit and the hottest weekly limit: the all-models week or any model-scoped week, whichever is higher. An amber pill sits behind a number at 80% and a red pill at 95%. The pill turns into an outline when the numbers are stale. An account with only a monthly spend limit shows dollars used (`$271`) instead.
 
 The popover has a bar for each limit, including model-scoped weeks such as "Weekly (Sonnet)". Each bar has a pace notch at the share of the window that has passed, and a note on when the current burn would hit the limit.
 
@@ -53,7 +53,7 @@ git clone https://github.com/childish-sambino/pacebar.git && cd pacebar && ./ins
 
 This builds the app, installs it to `~/Applications/Pacebar.app`, and starts it at login with a LaunchAgent. Update with `git pull && ./install.sh`. Uninstall with `./uninstall.sh`.
 
-Use one method or the other. Each installer refuses to run while the other install is present, and the app exits if another copy is already running.
+Use one method or the other. install.sh refuses while Homebrew has pacebar installed, Homebrew's caveats say to run ./uninstall.sh first, and the app exits if another copy is already running.
 
 ## Sign-in and privacy
 
@@ -70,7 +70,7 @@ The only thing it stores is a record of the alerts it has sent, in its preferenc
 ## Logs
 
 ```bash
-log stream --predicate 'subsystem == "io.github.childish-sambino.pacebar"'
+log stream --level info --predicate 'subsystem == "io.github.childish-sambino.pacebar"'
 ```
 
 Stdout and stderr go to `~/Library/Logs/Pacebar.log` for a source install and to `$(brew --prefix)/var/log/pacebar.log` for Homebrew.
