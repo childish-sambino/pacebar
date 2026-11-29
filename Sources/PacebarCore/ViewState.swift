@@ -1,0 +1,299 @@
+import Foundation
+
+public enum Polling {
+    public static let interval: TimeInterval = 60
+    public static let staleAfter: TimeInterval = 180
+    /// Pause after a wake from sleep before polling, so the network can come back.
+    public static let wakeDelay: TimeInterval = 5
+    /// One quick retry after a network failure, before waiting out the full interval.
+    public static let networkRetry: TimeInterval = 10
+
+    /// How long the poll loop sleeps before it asks again. The loop wakes at least every
+    /// `interval` and lets the backoff gate decide, so a backoff cleared in the meantime
+    /// (say by an explicit refresh) is noticed within a minute. When the next check falls
+    /// inside this tick, the loop lands on it, so the footer's time is when the check happens.
+    public static func sleepInterval(now: Date, nextCheck: Date?) -> TimeInterval {
+        guard let wait = nextCheck?.timeIntervalSince(now), wait > 0, wait < interval else { return interval }
+        return max(1, wait)
+    }
+}
+
+public enum FetchProblem: Error, Equatable, Sendable {
+    case signedOut, tokenExpired, keychain(Int32), offline, network(String), http(Int), rateLimited(retryAfter: TimeInterval?), unreadable
+
+    /// Failures of the connection itself, which get one quick retry before a banner shows.
+    public var isNetwork: Bool {
+        switch self {
+        case .offline, .network: true
+        default: false
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case .signedOut: "No Claude Code sign-in on this Mac. Run claude and log in."
+        case .tokenExpired: "Claude Code's sign-in has expired. Open Claude Code to refresh it."
+        case .keychain(let code): "Couldn't read Claude Code's sign-in from Keychain (security exit \(code)). If you denied a Keychain prompt, allow it and press Refresh. Otherwise open Claude Code to sign in again, then press Refresh."
+        case .offline: "This Mac is offline. Retrying every minute."
+        case .network: "Can't reach Anthropic. Retrying every minute."
+        case .http(let code): "Anthropic's usage service returned an error (HTTP \(code)). Retrying every minute."
+        // Shown in the footer, not as a banner.
+        case .rateLimited: "The usage service is rate-limiting requests."
+        case .unreadable: "The usage response couldn't be read. Retrying every minute."
+        }
+    }
+}
+
+public enum FetchResult: Sendable {
+    case success(UsageResponse)
+    case failure(FetchProblem)
+
+    public static func from(status: Int, data: Data, retryAfter: String? = nil, now: Date = Date()) -> FetchResult {
+        switch status {
+        case 200:
+            if let response = try? UsageResponse.decode(data) { return .success(response) }
+            return .failure(.unreadable)
+        case 401: return .failure(.tokenExpired)
+        case 429: return .failure(.rateLimited(retryAfter: RetryAfter.parse(retryAfter, now: now)))
+        default: return .failure(.http(status))
+        }
+    }
+}
+
+public enum Credentials {
+    private struct Stored: Decodable {
+        var claudeAiOauth: OAuth?
+
+        struct OAuth: Decodable {
+            var accessToken: String?
+            var expiresAt: Double?
+
+            enum CodingKeys: String, CodingKey { case accessToken, expiresAt }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                accessToken = c.lenient(String.self, .accessToken)
+                expiresAt = c.lenient(Double.self, .expiresAt)
+            }
+        }
+
+        enum CodingKeys: String, CodingKey { case claudeAiOauth }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            claudeAiOauth = c.lenient(OAuth.self, .claudeAiOauth)
+        }
+    }
+
+    /// Pulls the access token out of Claude Code's Keychain JSON. `expiresAt` is
+    /// epoch milliseconds. The token is only ever returned, never described or logged.
+    public static func token(from keychainJSON: Data, now: Date) -> Result<String, FetchProblem> {
+        guard let oauth = (try? JSONDecoder().decode(Stored.self, from: keychainJSON))?.claudeAiOauth,
+              let token = oauth.accessToken, !token.isEmpty
+        else { return .failure(.signedOut) }
+        if let expiresAt = oauth.expiresAt, Date(timeIntervalSince1970: expiresAt / 1000) <= now {
+            return .failure(.tokenExpired)
+        }
+        return .success(token)
+    }
+}
+
+public enum Freshness: Equatable, Sendable {
+    case loading, fresh, stale, failed
+}
+
+public struct LabelModel: Equatable, Sendable {
+    public var segments: [String]
+    /// The level of each segment, so the tint can sit behind only the hot number.
+    public var levels: [Level]
+    /// The highest level in `levels`.
+    public var level: Level
+    public var dimmed: Bool
+    public var accessibilityText: String
+    /// An SF Symbol drawn in place of the text while the first poll is loading.
+    public var symbolName: String?
+
+    public init(segments: [String], levels: [Level]? = nil, level: Level, dimmed: Bool, accessibilityText: String, symbolName: String? = nil) {
+        self.segments = segments
+        self.levels = levels ?? segments.map { _ in .normal }
+        self.level = level
+        self.dimmed = dimmed
+        self.accessibilityText = accessibilityText
+        self.symbolName = symbolName
+    }
+}
+
+public struct UsageViewState: Equatable, Sendable {
+    public var rows: [UsageRow]
+    public var fetchedAt: Date?
+    public var problem: FetchProblem?
+    public var isFetching: Bool
+    /// When automatic polling resumes after a 429. Not an error, so it has no banner.
+    public var nextCheck: Date?
+
+    public init(rows: [UsageRow] = [], fetchedAt: Date? = nil, problem: FetchProblem? = nil, isFetching: Bool = false, nextCheck: Date? = nil) {
+        self.rows = rows
+        self.fetchedAt = fetchedAt
+        self.problem = problem
+        self.isFetching = isFetching
+        self.nextCheck = nextCheck
+    }
+
+    public static let initial = UsageViewState()
+
+    public func applying(_ result: FetchResult, at now: Date, locale: Locale = .current, nextCheck: Date? = nil) -> UsageViewState {
+        var next = self
+        next.isFetching = false
+        next.nextCheck = nextCheck
+        switch result {
+        case .success(let response):
+            next.rows = UsageRows.make(from: response, locale: locale)
+            next.fetchedAt = now
+            next.problem = nil
+        case .failure(.rateLimited):
+            // The service answered, so there's nothing to fix; the footer says when polling resumes.
+            next.problem = nil
+        case .failure(let problem):
+            next.problem = problem
+        }
+        return next
+    }
+
+    /// Stale means the numbers are older than `Polling.staleAfter`. A recorded
+    /// problem alone doesn't make them stale: one failed poll shouldn't gray out a warning.
+    public func freshness(now: Date) -> Freshness {
+        if rows.isEmpty && fetchedAt == nil { return problem == nil ? .loading : .failed }
+        if let fetchedAt, now.timeIntervalSince(fetchedAt) > Polling.staleAfter { return .stale }
+        return .fresh
+    }
+
+    public func label(now: Date) -> LabelModel {
+        let freshness = freshness(now: now)
+        let session = rows.first { $0.role == .session }
+        let weekly = rows.first { $0.role == .weekly }
+        var labelRows = [session, weekly].compactMap { $0 }
+        if labelRows.isEmpty, let first = rows.first { labelRows = [first] }
+
+        let segments: [String]
+        let levels: [Level]
+        if rows.isEmpty && fetchedAt == nil {
+            segments = freshness == .loading ? ["…"] : ["–"]
+            levels = [.normal]
+        } else if labelRows.isEmpty {
+            segments = ["–"]
+            levels = [.normal]
+        } else {
+            // A lone spend row reads as dollars: the percent alone says nothing about the amount.
+            segments = labelRows.map { row in
+                if row.hasReset(now: now) { return "–" }
+                return labelRows.count == 1 ? (row.labelAmount ?? row.percentText) : row.percentText
+            }
+            // A row past its reset no longer counts. The level comes from the last known rows
+            // even when they're stale, so a missed poll never hides a warning.
+            levels = labelRows.map { $0.hasReset(now: now) ? .normal : $0.level }
+        }
+
+        let spoken: String
+        switch freshness {
+        case .loading: spoken = rateLimitedNoDataText(now: now) != nil ? "rate-limited, no data yet" : "loading"
+        case .failed: spoken = "unavailable"
+        default:
+            let parts = labelRows.map { $0.hasReset(now: now) ? "\($0.title) waiting for new numbers" : "\($0.title) \($0.roundedPercent) percent" }
+            spoken = (parts.isEmpty ? ["no limits reported"] : parts).joined(separator: ", ") + (freshness == .stale ? ", out of date" : "")
+        }
+        return LabelModel(
+            segments: segments, levels: levels, level: levels.max() ?? .normal, dimmed: freshness != .fresh,
+            accessibilityText: "Claude usage: \(spoken)",
+            symbolName: freshness == .loading ? "gauge.with.dots.needle.33percent" : nil
+        )
+    }
+
+    /// The popover body when the very first poll was rate-limited: no data yet, and a next check pending.
+    public func rateLimitedNoDataText(now: Date, timeZone: TimeZone = .current, locale: Locale = .current) -> String? {
+        guard rows.isEmpty, fetchedAt == nil, problem == nil, !isFetching, let nextCheck, nextCheck > now else { return nil }
+        return "Rate-limited. Next check \(ResetText.clock(nextCheck, now: now, timeZone: timeZone, locale: locale))."
+    }
+
+    public func updatedText(now: Date, timeZone: TimeZone = .current, locale: Locale = .current) -> String {
+        // With no data yet the body already says "Loading usage…".
+        if isFetching { return fetchedAt == nil && rows.isEmpty ? "" : "Checking…" }
+        let next = nextCheck.flatMap { $0 > now ? ResetText.clock($0, now: now, timeZone: timeZone, locale: locale) : nil }
+        // With no data the popover body already says when the next check is.
+        guard let fetchedAt else { return next != nil ? "" : "Not updated yet" }
+        if freshness(now: now) == .stale {
+            let asOf = "As of \(ResetText.clock(fetchedAt, now: now, timeZone: timeZone, locale: locale))"
+            return next.map { "\(asOf) · next check \($0)" } ?? asOf
+        }
+        if let next { return "Rate-limited · next check \(next)" }
+        let age = now.timeIntervalSince(fetchedAt)
+        return age < 60 ? "Updated just now" : "Updated \(Int(age / 60)) min ago"
+    }
+}
+
+public enum ResetText {
+    private static func calendar(_ timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    private static func style(_ timeZone: TimeZone, _ locale: Locale) -> Date.FormatStyle {
+        Date.FormatStyle(locale: locale, calendar: calendar(timeZone), timeZone: timeZone)
+    }
+
+    private static func time(_ date: Date, _ timeZone: TimeZone, _ locale: Locale) -> String {
+        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar(timeZone), timeZone: timeZone))
+    }
+
+    /// A clock reading: the time alone on the same day, a weekday and time within
+    /// six days, otherwise a date and time.
+    public static func clock(_ date: Date, now: Date, timeZone: TimeZone, locale: Locale) -> String {
+        let t = time(date, timeZone, locale)
+        if calendar(timeZone).isDate(date, inSameDayAs: now) { return t }
+        if abs(date.timeIntervalSince(now)) < 6 * 86400 {
+            return "\(date.formatted(style(timeZone, locale).weekday(.abbreviated))) \(t)"
+        }
+        return "\(date.formatted(style(timeZone, locale).month(.abbreviated).day())) \(t)"
+    }
+
+    /// The reset moment as it follows the word "Resets": "at 1:50 PM", "Wed 5:00 AM", or
+    /// "Dec 1" for a month-scale reset (with a time only when it isn't local midnight).
+    public static func when(_ date: Date, now: Date, timeZone: TimeZone, locale: Locale, monthScale: Bool) -> String {
+        let calendar = calendar(timeZone)
+        if monthScale {
+            let day = date.formatted(style(timeZone, locale).month(.abbreviated).day())
+            return calendar.startOfDay(for: date) == date ? day : "\(day), \(time(date, timeZone, locale))"
+        }
+        let text = clock(date, now: now, timeZone: timeZone, locale: locale)
+        return calendar.isDate(date, inSameDayAs: now) ? "at \(text)" : text
+    }
+
+    public static func duration(_ seconds: TimeInterval) -> String {
+        if seconds < 3600 { return "\(max(1, Int((seconds / 60).rounded(.up)))) min" }
+        if seconds < 86400 {
+            let minutes = Int(seconds / 60)
+            let (h, m) = (minutes / 60, minutes % 60)
+            return m == 0 ? "\(h) h" : "\(h) h \(m) min"
+        }
+        let hours = Int(seconds / 3600)
+        let (d, h) = (hours / 24, hours % 24)
+        return h == 0 ? "\(d) d" : "\(d) d \(h) h"
+    }
+
+    /// "Resets at 1:50 PM, in 4 h 48 min". Month-scale resets read "Resets Dec 1".
+    public static func caption(resetsAt: Date?, now: Date, timeZone: TimeZone, locale: Locale, monthScale: Bool = false) -> String? {
+        guard let resetsAt else { return nil }
+        if resetsAt <= now {
+            return "Reset at \(time(resetsAt, timeZone, locale)). Waiting for new numbers."
+        }
+        let when = when(resetsAt, now: now, timeZone: timeZone, locale: locale, monthScale: monthScale)
+        if monthScale { return "Resets \(when)" }
+        return "Resets \(when), in \(duration(resetsAt.timeIntervalSince(now)))"
+    }
+
+    /// The line that replaces the reset line when a row is at 100%.
+    public static func blocked(resetsAt: Date?, now: Date, timeZone: TimeZone, locale: Locale, monthScale: Bool = false) -> String {
+        guard let resetsAt, resetsAt > now else { return "Limit reached." }
+        return "Limit reached. Resets \(when(resetsAt, now: now, timeZone: timeZone, locale: locale, monthScale: monthScale))"
+    }
+}

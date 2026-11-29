@@ -1,0 +1,189 @@
+import Foundation
+import Testing
+
+@testable import PacebarCore
+
+private let now = Fixtures.now
+private let enUS = Locale(identifier: "en_US")
+private let chicago = TimeZone(identifier: "America/Chicago")!
+
+@Suite struct RateLimitTests {
+    @Test func consecutiveRateLimitsDoubleUpToTheCap() {
+        var backoff = RateLimitBackoff()
+        var waits: [TimeInterval] = []
+        for _ in 0..<6 {
+            backoff.recordRateLimit(retryAfter: nil, now: now)
+            waits.append(try! #require(backoff.nextCheck).timeIntervalSince(now))
+        }
+        #expect(waits == [120, 240, 480, 900, 900, 900])
+    }
+
+    @Test func retryAfterWinsWhenItIsLonger() throws {
+        var backoff = RateLimitBackoff()
+        backoff.recordRateLimit(retryAfter: 600, now: now)
+        #expect(try #require(backoff.nextCheck).timeIntervalSince(now) == 600)
+        // The second 429's backoff (240 s) is longer than a 60 s Retry-After.
+        backoff.recordRateLimit(retryAfter: 60, now: now)
+        #expect(try #require(backoff.nextCheck).timeIntervalSince(now) == 240)
+    }
+
+    @Test func successesHoldTheSpacingThenStepDownOneLevel() {
+        var backoff = RateLimitBackoff()
+        for _ in 0..<4 { backoff.recordRateLimit(retryAfter: nil, now: now) }
+        #expect(backoff.consecutive == 4)
+
+        // Four successes change nothing: the count and the 900 s spacing hold.
+        for _ in 0..<4 {
+            backoff.recordSuccess(now: now)
+            #expect(backoff.consecutive == 4)
+            #expect(backoff.nextCheck == now.addingTimeInterval(900))
+            #expect(!backoff.isLimited)
+        }
+        // The fifth steps down one level, to the 480 s spacing.
+        backoff.recordSuccess(now: now)
+        #expect(backoff.consecutive == 3)
+        #expect(backoff.nextCheck == now.addingTimeInterval(480))
+        #expect(!backoff.allows(.automatic, now: now.addingTimeInterval(479)))
+        #expect(backoff.allows(.explicit, now: now.addingTimeInterval(1)))
+
+        // A 429 raises the count and restarts the streak.
+        for _ in 0..<4 { backoff.recordSuccess(now: now) }
+        backoff.recordRateLimit(retryAfter: nil, now: now)
+        #expect(backoff.consecutive == 4)
+        for _ in 0..<4 { backoff.recordSuccess(now: now) }
+        #expect(backoff.consecutive == 4)
+    }
+
+    @Test func theLastLevelHoldsForThirtySuccesses() {
+        var backoff = RateLimitBackoff()
+        backoff.recordRateLimit(retryAfter: nil, now: now)
+        for _ in 0..<29 { backoff.recordSuccess(now: now) }
+        #expect(backoff.consecutive == 1)
+        #expect(backoff.nextCheck == now.addingTimeInterval(120))
+        backoff.recordSuccess(now: now)
+        #expect(backoff.consecutive == 0)
+        #expect(backoff.nextCheck == nil)
+        #expect(backoff.allows(.automatic, now: now))
+    }
+
+    /// An endpoint that accepts one request per 120 s, polled the way the loop polls:
+    /// at `Polling.sleepInterval` steps, asking the backoff gate each time.
+    @Test func anEndpointLimitedToOneRequestPerTwoMinutesStopsReturning429() {
+        var backoff = RateLimitBackoff()
+        var lastAccepted: Date?
+        var clock = now
+        var limitedAfterTenMinutes = 0
+        var requests = 0
+        while clock < now.addingTimeInterval(2 * 3600) {
+            if backoff.allows(.automatic, now: clock) {
+                requests += 1
+                if let lastAccepted, clock.timeIntervalSince(lastAccepted) < 120 {
+                    backoff.recordRateLimit(retryAfter: nil, now: clock)
+                    if clock >= now.addingTimeInterval(600) { limitedAfterTenMinutes += 1 }
+                } else {
+                    lastAccepted = clock
+                    backoff.recordSuccess(now: clock)
+                }
+            }
+            clock = clock.addingTimeInterval(Polling.sleepInterval(now: clock, nextCheck: backoff.nextCheck))
+        }
+        #expect(limitedAfterTenMinutes <= 3)
+        // It kept polling the whole time, at about the endpoint's rate.
+        #expect(requests >= 50)
+    }
+
+    @Test func theLoopSleepsOneTickAtMostAndLandsOnTheNextCheck() {
+        #expect(Polling.sleepInterval(now: now, nextCheck: nil) == 60)
+        #expect(Polling.sleepInterval(now: now, nextCheck: now.addingTimeInterval(30)) == 30)
+        #expect(Polling.sleepInterval(now: now, nextCheck: now.addingTimeInterval(3600)) == 60)
+        #expect(Polling.sleepInterval(now: now, nextCheck: now.addingTimeInterval(-10)) == 60)
+        #expect(Polling.sleepInterval(now: now, nextCheck: now.addingTimeInterval(0.2)) == 1)
+    }
+
+    @Test func retryAfterIsCappedAtAnHour() throws {
+        var backoff = RateLimitBackoff()
+        backoff.recordRateLimit(retryAfter: 86_400, now: now)
+        #expect(try #require(backoff.nextCheck).timeIntervalSince(now) == 3600)
+    }
+
+    @Test(arguments: [Double.infinity, -.infinity, .nan, -30])
+    func unusableRetryAfterFallsBackToTheBackoff(hint: Double) throws {
+        var backoff = RateLimitBackoff()
+        backoff.recordRateLimit(retryAfter: hint, now: now)
+        #expect(try #require(backoff.nextCheck).timeIntervalSince(now) == 120)
+    }
+
+    @Test func automaticTriggersWaitOutABackoffButRefreshDoesNot() {
+        var backoff = RateLimitBackoff()
+        #expect(backoff.allows(.automatic, now: now))
+        backoff.recordRateLimit(retryAfter: nil, now: now)
+        #expect(!backoff.allows(.automatic, now: now.addingTimeInterval(119)))
+        #expect(backoff.allows(.explicit, now: now.addingTimeInterval(1)))
+        #expect(backoff.allows(.automatic, now: now.addingTimeInterval(120)))
+        // A refresh that is rate-limited again lengthens the wait.
+        backoff.recordRateLimit(retryAfter: nil, now: now.addingTimeInterval(10))
+        #expect(!backoff.allows(.automatic, now: now.addingTimeInterval(120)))
+        #expect(backoff.allows(.automatic, now: now.addingTimeInterval(10 + 240)))
+    }
+
+    @Test func retryAfterParsesSecondsAndHTTPDates() {
+        #expect(RetryAfter.parse("120", now: now) == 120)
+        #expect(RetryAfter.parse(" 7 ", now: now) == 7)
+        // 15:10:00 GMT is eight minutes after the fixture's 15:02:00Z.
+        #expect(RetryAfter.parse("Sat, 28 Nov 2026 15:10:00 GMT", now: now) == 480)
+        #expect(RetryAfter.parse("Sat, 28 Nov 2026 14:00:00 GMT", now: now) == 0)
+        #expect(RetryAfter.parse("soon", now: now) == nil)
+        #expect(RetryAfter.parse("inf", now: now) == nil)
+        #expect(RetryAfter.parse("-5", now: now) == nil)
+        #expect(RetryAfter.parse("nan", now: now) == nil)
+        #expect(RetryAfter.parse(nil, now: now) == nil)
+    }
+
+    @Test func a429IsARateLimitNotAnHTTPError() {
+        let withHeader = FetchResult.from(status: 429, data: Data(), retryAfter: "90", now: now)
+        guard case .failure(.rateLimited(let after)) = withHeader else { Issue.record("expected rateLimited"); return }
+        #expect(after == 90)
+        guard case .failure(.http(503)) = FetchResult.from(status: 503, data: Data()) else { Issue.record("expected http"); return }
+        #expect(FetchProblem.http(503).message == "Anthropic's usage service returned an error (HTTP 503). Retrying every minute.")
+    }
+
+    @Test func aRateLimitKeepsTheDataAndShowsNoBanner() {
+        let state = Fixtures.state(.rateLimited)
+        #expect(state.problem == nil)
+        #expect(!state.rows.isEmpty)
+        let text = state.updatedText(now: now, timeZone: chicago, locale: enUS)
+        #expect(text.hasPrefix("Rate-limited · next check "))
+    }
+
+    @Test func staleDataDuringABackoffStillNamesTheNextCheck() {
+        var state = Fixtures.state(.rateLimited)
+        state.fetchedAt = now.addingTimeInterval(-600)
+        let text = state.updatedText(now: now, timeZone: chicago, locale: enUS)
+        #expect(text.hasPrefix("As of "))
+        #expect(text.contains(" · next check "))
+        // Once the time has passed the footer drops it.
+        state.nextCheck = now.addingTimeInterval(-1)
+        #expect(!state.updatedText(now: now, timeZone: chicago, locale: enUS).contains("next check"))
+    }
+
+    @Test func aRateLimitedFirstPollSaysSoInsteadOfLoading() {
+        let state = Fixtures.state(.rateLimitedNoData)
+        let text = state.rateLimitedNoDataText(now: now, timeZone: chicago, locale: enUS)
+        // ICU puts a narrow no-break space before AM, so match the parts.
+        #expect(text?.hasPrefix("Rate-limited. Next check 9:08") == true)
+        #expect(text?.hasSuffix("AM.") == true)
+        #expect(state.updatedText(now: now, timeZone: chicago, locale: enUS) == "")
+        let label = state.label(now: now)
+        #expect(label.symbolName != nil)
+        #expect(label.accessibilityText == "Claude usage: rate-limited, no data yet")
+        // Plain loading and a finished backoff keep the loading message.
+        #expect(Fixtures.state(.loading).rateLimitedNoDataText(now: now) == nil)
+        #expect(state.rateLimitedNoDataText(now: now.addingTimeInterval(400)) == nil)
+    }
+
+    @Test func aSuccessClearsTheNextCheck() {
+        let limited = Fixtures.state(.rateLimited)
+        let recovered = limited.applying(.success(Fixtures.live()), at: now.addingTimeInterval(400), locale: enUS)
+        #expect(recovered.nextCheck == nil)
+    }
+}
