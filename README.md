@@ -87,7 +87,7 @@ Stdout and stderr go to `~/Library/Logs/Pacebar.log` for a source install and to
 1. Set `CFBundleShortVersionString` in `Info.plist` with `plutil -replace`, bump `CFBundleVersion` by one, commit, and push.
 2. Tag the commit and push the tag: `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`. Never move a pushed tag.
 3. Create the release: `gh release create vX.Y.Z --title vX.Y.Z --notes "..."`.
-4. In the tap, point `url` at the new tag tarball, set `sha256` to the output of `curl -fsSL <url> | shasum -a 256`, and push.
+4. Update the formula as the [tap's README](https://github.com/childish-sambino/homebrew-tap#updating-a-formula) says, checks included.
 
 ## License
 
