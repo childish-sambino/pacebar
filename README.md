@@ -79,6 +79,7 @@ Stdout and stderr go to `~/Library/Logs/Pacebar.log` for a source install and to
 
 - `swift test` runs the tests.
 - `swift run Pacebar --snapshot tmp/snapshots` renders every fixture scenario in light and dark.
+- `swift scripts/make-icon.swift` redraws the app icon into `Resources/AppIcon.icns`.
 - `./probe.sh` writes a raw usage response, with the token removed, to `tmp/probe/`.
 
 ## Releasing

@@ -42,9 +42,10 @@ BIN="$(swift build -c release --show-bin-path)/Pacebar"
 # seals Info.plist into the signature.
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
-mkdir -p "$STAGE_DIR/Pacebar.app/Contents/MacOS"
+mkdir -p "$STAGE_DIR/Pacebar.app/Contents/MacOS" "$STAGE_DIR/Pacebar.app/Contents/Resources"
 cp "$BIN" "$STAGE_DIR/Pacebar.app/Contents/MacOS/Pacebar"
 cp "$PKG_DIR/Info.plist" "$STAGE_DIR/Pacebar.app/Contents/Info.plist"
+cp "$PKG_DIR/Resources/AppIcon.icns" "$STAGE_DIR/Pacebar.app/Contents/Resources/AppIcon.icns"
 codesign --force --sign - "$STAGE_DIR/Pacebar.app"
 
 # Stop the running copy. bootout returns before the process exits, and bootstrap
