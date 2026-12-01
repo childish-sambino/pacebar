@@ -110,9 +110,8 @@ struct Notifier {
         content.title = text.title
         if let body = text.body { content.body = body }
         content.sound = .default
-        let id = "\(alert.rowID)-\(alert.threshold)-\(Int(alert.resetsAt?.timeIntervalSince1970 ?? 0))"
         do {
-            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            try await center.add(UNNotificationRequest(identifier: alert.notificationID, content: content, trigger: nil))
         } catch {
             logger.error("couldn't post notification: \(error.localizedDescription, privacy: .public)")
         }
@@ -136,11 +135,39 @@ final class UsageStore {
     private var backoff = RateLimitBackoff()
 
     private static let ledgerKey = "alertLedger"
+    private static let pacingKey = "pacing"
+    private static let settingsSeenKey = "settingsSeen"
+
+    /// What counts as work time. Saved on every change, and the rows are rebuilt from the last response.
+    var pacing: PacingSettings {
+        didSet {
+            if let data = try? JSONEncoder().encode(pacing) { UserDefaults.standard.set(data, forKey: Self.pacingKey) }
+            state = state.repaced(pacing, timeZone: .autoupdatingCurrent)
+        }
+    }
+
+    /// Whether Settings has been opened, which retires the workday hint in the popover.
+    private(set) var settingsSeen: Bool
 
     init() {
         notifier = Bundle.main.bundleIdentifier != nil ? Notifier(logger: logger) : nil
         ledger = UserDefaults.standard.data(forKey: Self.ledgerKey)
             .flatMap { try? JSONDecoder().decode(AlertLedger.self, from: $0) } ?? AlertLedger()
+        let saved = PacingSettings.decode(UserDefaults.standard.data(forKey: Self.pacingKey))
+        pacing = saved
+        settingsSeen = UserDefaults.standard.bool(forKey: Self.settingsSeenKey)
+        state = UsageViewState.initial.repaced(saved, timeZone: .autoupdatingCurrent)
+    }
+
+    /// Called each time the Settings window opens: retires the hint and drops days off that are behind every pacing window.
+    func settingsAppeared(now: Date) {
+        if !settingsSeen {
+            settingsSeen = true
+            UserDefaults.standard.set(true, forKey: Self.settingsSeenKey)
+        }
+        let cutoff = PacingSettings.daysOffCutoff(now: now, timeZone: .autoupdatingCurrent)
+        let pruned = pacing.schedule.pruningDaysOff(endedBefore: cutoff)
+        if pruned != pacing.schedule { pacing.schedule = pruned }
     }
 
     func start() {

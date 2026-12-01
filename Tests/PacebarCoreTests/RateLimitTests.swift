@@ -152,25 +152,32 @@ private let chicago = TimeZone(identifier: "America/Chicago")!
         #expect(state.problem == nil)
         #expect(!state.rows.isEmpty)
         let text = state.updatedText(now: now, timeZone: chicago, locale: enUS)
-        #expect(text.hasPrefix("Rate-limited · next check "))
+        #expect(text.hasPrefix("Rate-limited · retry "))
     }
 
-    @Test func staleDataDuringABackoffStillNamesTheNextCheck() {
+    @Test func staleDataDuringABackoffStillNamesTheRetry() {
         var state = Fixtures.state(.rateLimited)
         state.fetchedAt = now.addingTimeInterval(-600)
         let text = state.updatedText(now: now, timeZone: chicago, locale: enUS)
         #expect(text.hasPrefix("As of "))
-        #expect(text.contains(" · next check "))
+        #expect(text.contains(" · retry "))
         // Once the time has passed the footer drops it.
         state.nextCheck = now.addingTimeInterval(-1)
-        #expect(!state.updatedText(now: now, timeZone: chicago, locale: enUS).contains("next check"))
+        #expect(!state.updatedText(now: now, timeZone: chicago, locale: enUS).contains("retry"))
+    }
+
+    @Test func theRateLimitedFootersStayShort() {
+        let state = Fixtures.state(.staleRateLimited)
+        let at = Fixtures.Scenario.staleRateLimited.now
+        #expect(plain(state.updatedText(now: at, timeZone: chicago, locale: enUS)) == "As of 10:57 AM · retry 11:08 AM")
+        #expect(plain(Fixtures.state(.rateLimited).updatedText(now: now, timeZone: chicago, locale: enUS)) == "Rate-limited · retry 9:08 AM")
     }
 
     @Test func aRateLimitedFirstPollSaysSoInsteadOfLoading() {
         let state = Fixtures.state(.rateLimitedNoData)
         let text = state.rateLimitedNoDataText(now: now, timeZone: chicago, locale: enUS)
         // ICU puts a narrow no-break space before AM, so match the parts.
-        #expect(text?.hasPrefix("Rate-limited. Next check 9:08") == true)
+        #expect(text?.hasPrefix("Rate-limited. Retrying at 9:08") == true)
         #expect(text?.hasSuffix("AM.") == true)
         #expect(state.updatedText(now: now, timeZone: chicago, locale: enUS) == "")
         let label = state.label(now: now)

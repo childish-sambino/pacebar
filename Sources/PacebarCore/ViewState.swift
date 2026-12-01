@@ -110,15 +110,21 @@ public struct LabelModel: Equatable, Sendable {
     public var level: Level
     public var dimmed: Bool
     public var accessibilityText: String
+    /// The tooltip over the menu bar item.
+    public var help: String
     /// An SF Symbol drawn in place of the text while the first poll is loading.
     public var symbolName: String?
 
-    public init(segments: [String], levels: [Level]? = nil, level: Level, dimmed: Bool, accessibilityText: String, symbolName: String? = nil) {
+    public init(
+        segments: [String], levels: [Level]? = nil, level: Level, dimmed: Bool, accessibilityText: String,
+        help: String = "5-hour · weekly", symbolName: String? = nil
+    ) {
         self.segments = segments
         self.levels = levels ?? segments.map { _ in .normal }
         self.level = level
         self.dimmed = dimmed
         self.accessibilityText = accessibilityText
+        self.help = help
         self.symbolName = symbolName
     }
 }
@@ -130,6 +136,11 @@ public struct UsageViewState: Equatable, Sendable {
     public var isFetching: Bool
     /// When automatic polling resumes after a 429. Not an error, so it has no banner.
     public var nextCheck: Date?
+    public var pacing: PacingSettings = .default
+    public var paceTimeZone: TimeZone = .current
+    /// The last good response, kept so a settings change can rebuild the rows.
+    public var response: UsageResponse?
+    public var locale: Locale = .current
 
     public init(rows: [UsageRow] = [], fetchedAt: Date? = nil, problem: FetchProblem? = nil, isFetching: Bool = false, nextCheck: Date? = nil) {
         self.rows = rows
@@ -147,7 +158,9 @@ public struct UsageViewState: Equatable, Sendable {
         next.nextCheck = nextCheck
         switch result {
         case .success(let response):
-            next.rows = UsageRows.make(from: response, locale: locale)
+            next.response = response
+            next.locale = locale
+            next.rows = pacing.apply(to: UsageRows.make(from: response, locale: locale), timeZone: paceTimeZone, locale: locale, fetchedAt: now)
             next.fetchedAt = now
             next.problem = nil
         case .failure(.rateLimited):
@@ -158,6 +171,22 @@ public struct UsageViewState: Equatable, Sendable {
         }
         return next
     }
+
+    /// The same state under other pacing settings. Rows are rebuilt from the last response, so turning an option off restores them exactly.
+    public func repaced(_ pacing: PacingSettings, timeZone: TimeZone) -> UsageViewState {
+        var next = self
+        next.pacing = pacing
+        next.paceTimeZone = timeZone
+        if let response {
+            next.rows = pacing.apply(to: UsageRows.make(from: response, locale: locale), timeZone: timeZone, locale: locale, fetchedAt: fetchedAt ?? Date())
+        }
+        return next
+    }
+
+    /// An account whose only limit is a monthly spend cap.
+    public var isSpendOnly: Bool { !rows.isEmpty && rows.allSatisfy(\.isSpend) }
+    public var hasSpendRow: Bool { rows.contains(where: \.isSpend) }
+    public var hasWeeklyRow: Bool { rows.contains { $0.windowLength == Window.week } }
 
     /// Stale means the numbers are older than `Polling.staleAfter`. A recorded
     /// problem alone doesn't make them stale: one failed poll shouldn't gray out a warning.
@@ -213,30 +242,40 @@ public struct UsageViewState: Equatable, Sendable {
             let parts = labelRows.map { $0.hasReset(now: now) ? "\($0.title) waiting for new numbers" : "\($0.title) \($0.roundedPercent) percent" }
             spoken = (parts.isEmpty ? ["no limits reported"] : parts).joined(separator: ", ") + (freshness == .stale ? ", out of date" : "")
         }
+        var help = "5-hour · weekly"
+        var accessibilityText = "Claude usage: \(spoken)"
+        if let only = labelRows.first, labelRows.count == 1, only.isSpend {
+            help = "Monthly spend"
+            if freshness == .fresh, !only.hasReset(now: now), let spend = only.spendPace(now: now) {
+                let sentence = SpendText.sentence(title: only.title, spend, now: now, locale: locale)
+                help = sentence
+                accessibilityText = "Claude usage: \(sentence)"
+            }
+        }
         return LabelModel(
             segments: segments, levels: levels, level: levels.max() ?? .normal, dimmed: freshness != .fresh,
-            accessibilityText: "Claude usage: \(spoken)",
+            accessibilityText: accessibilityText, help: help,
             symbolName: freshness == .loading ? "gauge.with.dots.needle.33percent" : nil
         )
     }
 
-    /// The popover body when the very first poll was rate-limited: no data yet, and a next check pending.
+    /// The popover body when the very first poll was rate-limited: no data yet, and a retry pending.
     public func rateLimitedNoDataText(now: Date, timeZone: TimeZone = .current, locale: Locale = .current) -> String? {
         guard rows.isEmpty, fetchedAt == nil, problem == nil, !isFetching, let nextCheck, nextCheck > now else { return nil }
-        return "Rate-limited. Next check \(ResetText.clock(nextCheck, now: now, timeZone: timeZone, locale: locale))."
+        return "Rate-limited. Retrying at \(ResetText.clock(nextCheck, now: now, timeZone: timeZone, locale: locale))."
     }
 
     public func updatedText(now: Date, timeZone: TimeZone = .current, locale: Locale = .current) -> String {
         // With no data yet the body already says "Loading usage…".
         if isFetching { return fetchedAt == nil && rows.isEmpty ? "" : "Checking…" }
         let next = nextCheck.flatMap { $0 > now ? ResetText.clock($0, now: now, timeZone: timeZone, locale: locale) : nil }
-        // With no data the popover body already says when the next check is.
+        // With no data the popover body already says when the retry is.
         guard let fetchedAt else { return next != nil ? "" : "Not updated yet" }
         if freshness(now: now) == .stale {
             let asOf = "As of \(ResetText.clock(fetchedAt, now: now, timeZone: timeZone, locale: locale))"
-            return next.map { "\(asOf) · next check \($0)" } ?? asOf
+            return next.map { "\(asOf) · retry \($0)" } ?? asOf
         }
-        if let next { return "Rate-limited · next check \(next)" }
+        if let next { return "Rate-limited · retry \(next)" }
         let age = now.timeIntervalSince(fetchedAt)
         return age < 60 ? "Updated just now" : "Updated \(Int(age / 60)) min ago"
     }
@@ -278,6 +317,12 @@ public enum ResetText {
         }
         let text = clock(date, now: now, timeZone: timeZone, locale: locale)
         return calendar.isDate(date, inSameDayAs: now) ? "at \(text)" : text
+    }
+
+    /// A month-scale reset with its time: "Nov 30 at 6:00 PM", or "Dec 1" at local midnight.
+    public static func monthDay(_ date: Date, timeZone: TimeZone, locale: Locale) -> String {
+        let day = date.formatted(style(timeZone, locale).month(.abbreviated).day())
+        return calendar(timeZone).startOfDay(for: date) == date ? day : "\(day) at \(time(date, timeZone, locale))"
     }
 
     public static func duration(_ seconds: TimeInterval) -> String {

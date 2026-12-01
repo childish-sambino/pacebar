@@ -34,6 +34,9 @@ struct PacebarApp: App {
             MenuBarLabel(store: delegate.store)
         }
         .menuBarExtraStyle(.window)
+        Settings {
+            SettingsView(store: delegate.store)
+        }
     }
 }
 

@@ -2,8 +2,16 @@ import AppKit
 import PacebarCore
 import SwiftUI
 
-private let snapshotTimeZone = TimeZone(identifier: "America/Chicago")!
+private let snapshotTimeZone = Fixtures.timeZone
 private let snapshotLocale = Locale(identifier: "en_US")
+/// Gregorian with a Sunday-first week in the snapshot zone, whatever the machine's region says.
+private let snapshotCalendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = snapshotTimeZone
+    calendar.locale = snapshotLocale
+    calendar.firstWeekday = 1
+    return calendar
+}()
 
 struct SnapshotScene: View {
     let scenario: Fixtures.Scenario
@@ -14,15 +22,16 @@ struct SnapshotScene: View {
         VStack(alignment: .trailing, spacing: 6) {
             HStack {
                 Spacer()
-                RenderedLabel(model: state.label(now: Fixtures.now), scheme: scheme)
+                RenderedLabel(model: state.label(now: scenario.now), scheme: scheme)
                     .padding(.trailing, 10)
             }
             .frame(height: 24)
             .background(Palette.menuBar(scheme))
 
             PopoverView(
-                state: state, now: Fixtures.now, timeZone: snapshotTimeZone, locale: snapshotLocale,
-                liveControls: false, backdrop: Palette.popover(scheme), onRefresh: {}, onQuit: {}
+                state: state, now: scenario.now, timeZone: snapshotTimeZone, locale: snapshotLocale,
+                liveControls: false, backdrop: Palette.popover(scheme), showsWorkdayHint: true,
+                onRefresh: {}, onSettings: {}, onQuit: {}
             )
             .background(Palette.popover(scheme))
             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -68,7 +77,7 @@ struct LabelSheet: View {
                     Text(scenario.rawValue).font(.caption).foregroundStyle(scheme == .dark ? Color.white : Color.black)
                     Spacer()
                     RenderedLabel(
-                        model: Fixtures.state(scenario, locale: snapshotLocale).label(now: Fixtures.now),
+                        model: Fixtures.state(scenario, locale: snapshotLocale).label(now: scenario.now),
                         scheme: scheme
                     )
                 }
@@ -82,8 +91,62 @@ struct LabelSheet: View {
     }
 }
 
+/// A Settings form with its own state, so a snapshot can start from any settings.
+struct SettingsSample: View {
+    @State var settings: PacingSettings
+    let hasSpendRow: Bool
+    let hasWeeklyRow: Bool
+
+    var body: some View {
+        PacingForm(
+            settings: $settings, hasSpendRow: hasSpendRow, hasWeeklyRow: hasWeeklyRow, today: Fixtures.paceNow,
+            calendar: snapshotCalendar, locale: snapshotLocale
+        )
+    }
+}
+
+/// A form image on the desktop color, with a note that the window is drawn inactive.
+struct SettingsSheet: View {
+    let form: NSImage
+    let scheme: ColorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(nsImage: form)
+            Text("Rendered as an inactive window: switches that are on draw near-gray.")
+                .font(.caption).foregroundStyle(Palette.quiet)
+        }
+        .padding(16)
+        .background(Palette.desktop(scheme))
+        .environment(\.colorScheme, scheme)
+    }
+}
+
 @MainActor
 enum Snapshot {
+    /// ImageRenderer draws a Form blank, so a Settings form is drawn by an AppKit hosting view in an
+    /// offscreen window with the appearance forced.
+    static func formImage<V: View>(_ view: V, scheme: ColorScheme) -> NSImage {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: view)
+        let size = host.fittingSize
+        host.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let image = NSImage(size: size)
+        if let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) {
+            rep.size = size
+            host.cacheDisplay(in: host.bounds, to: rep)
+            image.addRepresentation(rep)
+        }
+        return image
+    }
+
     static func write(to dir: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -113,6 +176,19 @@ enum Snapshot {
         }
         for (scheme, name) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
             save(LabelSheet(scheme: scheme), as: "labels-on-wallpaper-\(name).png")
+        }
+        // A Pro account has only weekly limits to pace; a spend-only seat has only the monthly row.
+        var proSettings = PacingSettings.default
+        proSettings.weeklyByWorkTime = true
+        let samples: [(String, SettingsSample)] = [
+            ("settings-pro", SettingsSample(settings: proSettings, hasSpendRow: false, hasWeeklyRow: true)),
+            ("settings-spend-only-defaults", SettingsSample(settings: .default, hasSpendRow: true, hasWeeklyRow: false)),
+            ("settings-spend-only-opted-in", SettingsSample(settings: Fixtures.sampleSettings, hasSpendRow: true, hasWeeklyRow: false)),
+        ]
+        for (scheme, name) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
+            for (file, sample) in samples {
+                save(SettingsSheet(form: formImage(sample, scheme: scheme), scheme: scheme), as: "\(file)-\(name).png")
+            }
         }
         return ok
     }

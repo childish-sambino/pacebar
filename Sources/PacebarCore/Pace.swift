@@ -27,21 +27,38 @@ extension UsageRow {
         let timeToReset = resetsAt.timeIntervalSince(now)
         // More time left than the window holds means the clock or the window length is off.
         guard timeToReset <= windowLength + 60 else { return nil }
-        let elapsed = max(0, windowLength - timeToReset)
-        let fraction = elapsed / windowLength
+        let start = resetsAt.addingTimeInterval(-windowLength)
 
+        let fraction: Double
         var projected: Double?
         var hitAt: Date?
-        if fraction >= Pace.minElapsedFraction {
-            let rate = percent / elapsed
-            let atReset = percent + rate * timeToReset
-            projected = atReset
-            if percent < 100, rate > 0, atReset >= 100 {
-                hitAt = now.addingTimeInterval((100 - percent) / rate)
+        if case .work(let work) = clock, case let total = work.days(from: start, to: resetsAt), total > 0 {
+            let elapsed = work.days(from: start, to: max(start, now))
+            fraction = elapsed / total
+            if fraction >= Pace.minElapsedFraction {
+                let rate = percent / elapsed
+                let atReset = percent + rate * (total - elapsed)
+                projected = atReset
+                if percent < 100, rate > 0, atReset >= 100 {
+                    hitAt = work.date(after: now, accruingDays: (100 - percent) / rate, notAfter: resetsAt)
+                }
+            }
+        } else {
+            let elapsed = max(0, windowLength - timeToReset)
+            fraction = elapsed / windowLength
+            if fraction >= Pace.minElapsedFraction {
+                let rate = percent / elapsed
+                let atReset = percent + rate * timeToReset
+                projected = atReset
+                if percent < 100, rate > 0, atReset >= 100 {
+                    hitAt = now.addingTimeInterval((100 - percent) / rate)
+                }
             }
         }
         let pastNotch = percent >= Pace.aheadMinPercent && percent / 100 > fraction + Pace.aheadMargin
-        let ahead = fraction >= Pace.minElapsedFraction && (hitAt != nil || pastNotch)
+        var ahead = fraction >= Pace.minElapsedFraction && (hitAt != nil || pastNotch)
+        // A dollar-paced row is ahead exactly when spend is past the band.
+        if let spend = spendPace(now: now) { ahead = spend.isOver }
         return PaceInfo(elapsedFraction: fraction, projectedPercent: projected, limitHitAt: hitAt, isAhead: ahead)
     }
 
@@ -57,7 +74,7 @@ extension UsageRow {
 
     /// The projection line under a row, or nil when it isn't worth showing.
     public func projection(now: Date, timeZone: TimeZone, locale: Locale) -> (text: String, isAhead: Bool)? {
-        guard !isBlocked, !hasReset(now: now), let pace = pace(now: now) else { return nil }
+        guard !isBlocked, !hasReset(now: now), spendPace(now: now) == nil, let pace = pace(now: now) else { return nil }
         if let hitAt = pace.limitHitAt {
             // "at 9:57 AM" on the same day, "Mon 10:15 AM" on another.
             let when = ResetText.when(hitAt, now: now, timeZone: timeZone, locale: locale, monthScale: false)
@@ -70,6 +87,11 @@ extension UsageRow {
     }
 
     public func accessibilityLabel(now: Date, timeZone: TimeZone, locale: Locale, isStale: Bool) -> String {
+        // Stale numbers carry no pace, and a blocked row has nothing left to pace.
+        if !isStale, !isBlocked, let spend = spendPace(now: now) {
+            let reset = SpendText.resetLine(resetsAt: spend.resetsAt, now: now, timeZone: timeZone, locale: locale, blocked: false)
+            return "\(SpendText.sentence(title: title, spend, now: now, locale: locale)) \(reset)."
+        }
         var parts = [title, "\(roundedPercent) percent"]
         if isBlocked { parts.append("limit reached") }
         if !isStale, displayLevel(now: now) >= .warning, !isBlocked { parts.append(pace(now: now)?.isAhead == true ? "ahead of pace" : "high") }

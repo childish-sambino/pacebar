@@ -124,4 +124,112 @@ private func paced(_ percent: Double, left: TimeInterval, reset: Date? = nil) ->
         #expect(text.body?.contains("(resets ") == true)
         #expect(text.body?.hasSuffix(").") == true)
     }
+
+    // MARK: Dollar-paced spend rows
+
+    /// The Nov 2025 schedule (Mon-Fri, 9-5, Thanksgiving off) on a $1,000 limit, with the percent following the dollars.
+    private func spend(_ dollars: Double, now: Date) -> UsageRow {
+        spendRow(usedMinor: Int(dollars * 100), now: now)
+    }
+
+    private func text(_ alert: Alert, now: Date) -> (title: String, body: String) {
+        let content = alert.content(now: now, timeZone: centralTime, locale: usEnglish)
+        return (content.title, plain(content.body ?? ""))
+    }
+
+    @Test func anOverPaceAlertReArmsWhenSpendIsBackInsideTheBandAndFiresOncePerDay() throws {
+        var ledger = AlertLedger()
+        func poll(_ now: Date, _ dollars: Double) -> [Alert] {
+            ledger.evaluate([spend(dollars, now: now)], now: now)
+        }
+        let first = poll(moment(2025, 11, 10, 10), 345)
+        #expect(first.map(\.threshold) == [AlertLedger.paceKey])
+        // Back inside the band: re-armed.
+        #expect(poll(moment(2025, 11, 10, 15), 345).isEmpty)
+        // Over again the same day: the crossing is used up without a second alert.
+        #expect(poll(moment(2025, 11, 10, 16), 385).isEmpty)
+        // Next day, still over and not armed.
+        #expect(poll(moment(2025, 11, 11, 10), 400).isEmpty)
+        #expect(poll(moment(2025, 11, 11, 15), 400).isEmpty)
+        let second = poll(moment(2025, 11, 11, 16), 440)
+        #expect(second.map(\.threshold) == [AlertLedger.paceKey])
+        #expect(try #require(second.first).notificationID != (try #require(first.first)).notificationID)
+    }
+
+    @Test func theOverPaceAlertSaysHowToGetBack() throws {
+        var ledger = AlertLedger()
+        let alert = try #require(ledger.evaluate([spend(760, now: Fixtures.paceNow)], now: Fixtures.paceNow).first)
+        let words = text(alert, now: Fixtures.paceNow)
+        #expect(words.title == "Monthly spend is over pace")
+        #expect(words.body == "$114 over pace. Pause until Thu 2:26 PM to get back on pace. Resets Nov 30, 6:00 PM.")
+    }
+
+    @Test func aThresholdAlertCarriesTheOverPaceNewsAndNothingFollowsIt() throws {
+        var ledger = AlertLedger()
+        let now = Fixtures.paceNow
+        let alert = try #require(ledger.evaluate([spend(810, now: now)], now: now).first)
+        #expect(alert.threshold == 80)
+        #expect(text(alert, now: now).title == "Monthly spend at 81%")
+        #expect(text(alert, now: now).body == "$164 over pace. Pause until Fri 1:38 PM to get back on pace. Resets Nov 30, 6:00 PM.")
+        #expect(ledger.evaluate([spend(810, now: now.addingTimeInterval(60))], now: now.addingTimeInterval(60)).isEmpty)
+    }
+
+    @Test func aThresholdAlertOnPaceNamesTheState() throws {
+        var ledger = AlertLedger()
+        // Fri Nov 21, 3 PM: 14.75 of 18 workdays are done and $800 is 80% of the limit.
+        let now = moment(2025, 11, 21, 15)
+        let alert = try #require(ledger.evaluate([spend(800, now: now)], now: now).first)
+        #expect(alert.threshold == 80)
+        #expect(text(alert, now: now).body == "On pace, $33 left today. Resets Nov 30, 6:00 PM.")
+    }
+
+    @Test func noOverPaceAlertInTheFirstTenthOfThePeriod() {
+        var ledger = AlertLedger()
+        // Mon Nov 3, 10 AM is 0.125 of 18 workdays in, and $250 is far over the band.
+        let now = moment(2025, 11, 3, 10)
+        #expect(ledger.evaluate([spend(250, now: now)], now: now).isEmpty)
+        #expect(ledger.records.isEmpty)
+    }
+
+    @Test func aSpendRowWithNoResetStillAlertsOncePerMonth() {
+        var ledger = AlertLedger()
+        func proSpend(_ percent: Double) -> UsageRow {
+            UsageRow(id: "monthly/spend", title: "Monthly spend", role: .other, percent: percent, isSpend: true)
+        }
+        #expect(ledger.evaluate([proSpend(82)], now: Date(timeIntervalSince1970: 1_762_776_000)).map(\.threshold) == [80])  // Nov 10, 2025
+        // Nine days later, past the 8-day record pruning, the same month doesn't alert again.
+        #expect(ledger.evaluate([proSpend(83)], now: Date(timeIntervalSince1970: 1_763_553_600)).isEmpty)  // Nov 19, 2025
+        #expect(ledger.evaluate([proSpend(85)], now: Date(timeIntervalSince1970: 1_764_763_200)).map(\.threshold) == [80])  // Dec 3, 2025
+    }
+
+    @Test func spendAlertsWaitForNotificationPermission() {
+        var ledger = AlertLedger()
+        #expect(ledger.evaluate([spend(760, now: Fixtures.paceNow)], now: Fixtures.paceNow, notificationsAllowed: false).isEmpty)
+        #expect(ledger.records.isEmpty)
+    }
+
+    @Test func aLedgerSavedBeforeSpendPacingStillDecodes() throws {
+        let json = #"{"records":[{"rowID":"monthly/spend","fired":[80],"firedAt":784000000}]}"#
+        let ledger = try JSONDecoder().decode(AlertLedger.self, from: Data(json.utf8))
+        #expect(ledger.records.first?.paceArmed == nil)
+        #expect(ledger.records.first?.paceDay == nil)
+    }
+
+    @Test func aRecordFromBeforeMonthlyKeysStillSilencesThatMonth() {
+        let fired = Date(timeIntervalSince1970: 1_762_776_000)  // Nov 10, 2025 12:00 UTC
+        var ledger = AlertLedger(records: [AlertLedger.Record(rowID: "monthly/spend", resetsAt: nil, fired: [80], firedAt: fired)])
+        let row = UsageRow(id: "monthly/spend", title: "Monthly spend", role: .other, percent: 84, isSpend: true)
+        #expect(ledger.evaluate([row], now: fired.addingTimeInterval(2 * 86400)).isEmpty)
+        #expect(ledger.records.count == 1)
+    }
+
+    @Test func aThresholdAlertInTheFirstTenthAlsoUsesUpTheOverPaceCrossing() {
+        var ledger = AlertLedger()
+        // Mon Nov 3, 10 AM: $800 is 80% of the limit and far over pace, with under 1% of the period gone.
+        let early = moment(2025, 11, 3, 10)
+        #expect(ledger.evaluate([spend(800, now: early)], now: early).map(\.threshold) == [80])
+        // Wed Nov 5, 10 AM is past the first tenth (2.125 of 18 workdays) and still over pace, but the crossing was already reported.
+        let later = moment(2025, 11, 5, 10)
+        #expect(ledger.evaluate([spend(800, now: later)], now: later).isEmpty)
+    }
 }

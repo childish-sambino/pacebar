@@ -41,11 +41,18 @@ public struct UsageRow: Equatable, Sendable, Identifiable {
     public var labelAmount: String?
     /// A weekly limit that covers one model. The menu bar label can show it in place of the all-models week.
     public var isScopedWeek: Bool
+    /// What counts as time passing in the window: the calendar, or work time once the user opts in.
+    public var clock: PaceClock
+    public var spendUsed: Money?
+    public var spendLimit: Money?
+    /// Set only on a spend row that is paced in dollars.
+    public var spendPacing: SpendPacing?
 
     public init(
         id: String, title: String, role: RowRole, percent: Double, resetsAt: Date? = nil, level: Level? = nil,
         detail: String? = nil, windowLength: TimeInterval? = nil, isSpend: Bool = false, labelAmount: String? = nil,
-        isScopedWeek: Bool = false
+        isScopedWeek: Bool = false, clock: PaceClock = .calendar, spendUsed: Money? = nil, spendLimit: Money? = nil,
+        spendPacing: SpendPacing? = nil
     ) {
         self.id = id
         self.title = title
@@ -58,6 +65,10 @@ public struct UsageRow: Equatable, Sendable, Identifiable {
         self.isSpend = isSpend
         self.labelAmount = labelAmount
         self.isScopedWeek = isScopedWeek
+        self.clock = clock
+        self.spendUsed = spendUsed
+        self.spendLimit = spendLimit
+        self.spendPacing = spendPacing
     }
 
     public func hasReset(now: Date) -> Bool {
@@ -67,6 +78,18 @@ public struct UsageRow: Equatable, Sendable, Identifiable {
     public var roundedPercent: Int { Int(percent.rounded()) }
 
     public var percentText: String { "\(roundedPercent)%" }
+}
+
+/// Marks a spend row that is paced in dollars.
+public struct SpendPacing: Equatable, Sendable {
+    /// The user opted into work-time pacing for this row.
+    public var usesWorkTime: Bool
+    public var timeZone: TimeZone
+
+    public init(usesWorkTime: Bool, timeZone: TimeZone) {
+        self.usesWorkTime = usesWorkTime
+        self.timeZone = timeZone
+    }
 }
 
 /// Usage window lengths. The monthly spend window is the calendar month (UTC)
@@ -83,6 +106,14 @@ enum Window {
               let days = calendar.range(of: .day, in: .month, for: previousDay)?.count
         else { return nil }
         return TimeInterval(days) * 86400
+    }
+
+    /// The first moment of the UTC month after the one holding `date`.
+    static func nextMonthStart(after date: Date) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let monthStart = calendar.dateInterval(of: .month, for: date)?.start ?? date
+        return calendar.date(byAdding: .month, value: 1, to: monthStart) ?? date.addingTimeInterval(31 * 86400)
     }
 }
 
@@ -154,7 +185,9 @@ public enum UsageRows {
                 windowLength: role == .session ? Window.session : weeklyKind ? Window.week : isSpend ? Window.month(endingAt: limit.resetsAt) : nil,
                 isSpend: isSpend,
                 labelAmount: isSpend ? wholeDollars(r.spend?.used, locale: locale) : nil,
-                isScopedWeek: limit.scopeModel != nil && weeklyKind
+                isScopedWeek: limit.scopeModel != nil && weeklyKind,
+                spendUsed: isSpend ? r.spend?.used : nil,
+                spendLimit: isSpend ? r.spend?.limit : nil
             )
         }
     }
@@ -181,7 +214,8 @@ public enum UsageRows {
                 level: Level.of(percent: percent, severity: spend.severity),
                 detail: detail(role: .other, isSpend: true, response: r, locale: locale),
                 windowLength: Window.month(endingAt: spend.resetsAt), isSpend: true,
-                labelAmount: wholeDollars(spend.used, locale: locale)
+                labelAmount: wholeDollars(spend.used, locale: locale),
+                spendUsed: spend.used, spendLimit: spend.limit
             ))
         }
         return rows

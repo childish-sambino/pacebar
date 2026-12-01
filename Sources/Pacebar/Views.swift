@@ -133,10 +133,31 @@ struct PopoverView: View {
     var liveControls = true
     /// What the popover is drawn on. The pace notch leaves a gap of this color around itself.
     var backdrop = Color(nsColor: .windowBackgroundColor)
+    /// Offer the switch to workday pacing under a calendar-paced spend row, until Settings has been opened.
+    var showsWorkdayHint = false
     let onRefresh: () -> Void
+    let onSettings: () -> Void
     let onQuit: () -> Void
 
     private var isStale: Bool { state.freshness(now: now) == .stale }
+
+    @ViewBuilder
+    private var workdayHint: some View {
+        if liveControls {
+            Button("Pace by workdays in Settings…", action: onSettings)
+                .buttonStyle(.link).font(.callout)
+        } else {
+            // ImageRenderer can't draw the link style, so snapshots get its look: accent-colored text.
+            Button(action: onSettings) {
+                Text("Pace by workdays in Settings…").font(.callout).foregroundStyle(Palette.pace)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func showsHint(for row: UsageRow) -> Bool {
+        state.isSpendOnly && showsWorkdayHint && !isStale && row.spendPacing?.usesWorkTime == false && row.spendPace(now: now) != nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -164,7 +185,11 @@ struct PopoverView: View {
         if !state.rows.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(state.rows) { row in
-                    RowView(row: row, now: now, timeZone: timeZone, locale: locale, isStale: isStale, backdrop: backdrop)
+                    VStack(alignment: .leading, spacing: 4) {
+                        RowView(row: row, now: now, timeZone: timeZone, locale: locale, isStale: isStale, backdrop: backdrop)
+                        // Outside the row's combined accessibility element, so VoiceOver can reach the button.
+                        if showsHint(for: row) { workdayHint }
+                    }
                 }
             }
         } else if state.fetchedAt != nil {
@@ -188,13 +213,34 @@ struct PopoverView: View {
                 .layoutPriority(1)
             Spacer(minLength: 0)
             refreshButton
+            settingsButton
             Button(action: onQuit) {
-                Text("Quit").font(.caption).foregroundStyle(Palette.quiet)
+                Text("Quit").font(.caption).foregroundStyle(Palette.quiet).fixedSize()
                     .padding(.horizontal, 4).padding(.vertical, 3)
             }
             .buttonStyle(.plain)
             .keyboardShortcut("q")
             .accessibilityLabel("Quit Pacebar")
+        }
+    }
+
+    @ViewBuilder
+    private var settingsButton: some View {
+        if liveControls {
+            Button(action: onSettings) {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Settings (⌘,)")
+            .keyboardShortcut(",")
+            .accessibilityLabel("Settings")
+        } else {
+            Button(action: onSettings) {
+                Image(systemName: "gearshape").modifier(FooterButtonLook())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
         }
     }
 
@@ -256,7 +302,8 @@ struct BarView: View {
                     // color matches the fill (graphite, orange, or red).
                     ZStack {
                         // The gap is the bar's height, so it only cuts the bar and never shows against the popover material.
-                        Rectangle().fill(gapColor).frame(width: 6, height: 6)
+                        // At the very start the notch sits on the bar's end cap, where a gap would only bite the bar's first pixels.
+                        if geo.size.width * notch >= 3 { Rectangle().fill(gapColor).frame(width: 6, height: 6) }
                         Rectangle().fill(Palette.pace).frame(width: 2, height: 12)
                     }
                     .offset(x: min(max(geo.size.width * notch - 3, 0), geo.size.width - 6))
@@ -283,6 +330,7 @@ struct RowView: View {
         let level = isStale ? (reset ? .normal : row.level) : row.displayLevel(now: now)
         let pace = isStale || reset ? nil : row.pace(now: now)
         let quietPercent = isStale || reset
+        let spend = row.spendPace(now: now)
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(row.title).font(.body).foregroundStyle(Palette.ink)
@@ -299,7 +347,11 @@ struct RowView: View {
                 notch: pace?.elapsedFraction,
                 gapColor: backdrop
             )
-            lines(reset: reset)
+            if let spend, !reset {
+                spendLines(spend, level: level)
+            } else {
+                lines(reset: reset)
+            }
             if !isStale, let projection = row.projection(now: now, timeZone: timeZone, locale: locale) {
                 HStack(alignment: .top, spacing: 6) {
                     if projection.isAhead { LevelSymbol(level: level).font(.callout) }
@@ -315,6 +367,39 @@ struct RowView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(row.accessibilityLabel(now: now, timeZone: timeZone, locale: locale, isStale: isStale))
+    }
+
+    /// The lines of a dollar-paced row: the money, what is left today against the pace, and the reset.
+    @ViewBuilder
+    private func spendLines(_ spend: SpendPace, level: Level) -> some View {
+        Text(SpendText.moneyLine(spend, locale: locale)).font(.callout.monospacedDigit()).foregroundStyle(Palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+        if row.isBlocked {
+            HStack(alignment: .top, spacing: 6) {
+                LevelSymbol(level: .critical)
+                Text(SpendText.resetLine(resetsAt: spend.resetsAt, now: now, timeZone: timeZone, locale: locale, blocked: true))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.body.weight(.semibold).monospacedDigit())
+            .foregroundStyle(Palette.ink)
+        } else {
+            if !isStale {
+                let line = SpendText.paceLine(spend, now: now, locale: locale)
+                HStack(alignment: .top, spacing: 6) {
+                    if line.isOver { LevelSymbol(level: level) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(line.primary)
+                        if let secondary = line.secondary { Text(secondary) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(Palette.ink)
+            }
+            Text(SpendText.resetLine(resetsAt: spend.resetsAt, now: now, timeZone: timeZone, locale: locale, blocked: false))
+                .font(.callout.monospacedDigit()).foregroundStyle(Palette.quiet)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
@@ -346,12 +431,20 @@ struct RowView: View {
 
 struct MenuContent: View {
     let store: UsageStore
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             PopoverView(
                 state: store.state, now: context.date, timeZone: .current, locale: .current,
+                showsWorkdayHint: !store.settingsSeen,
                 onRefresh: { Task { await store.refresh(.explicit) } },
+                onSettings: {
+                    dismiss()
+                    NSApp.activate()
+                    openSettings()
+                },
                 onQuit: { NSApp.terminate(nil) }
             )
         }
@@ -368,6 +461,29 @@ struct MenuBarLabel: View {
         let model = store.state.label(now: store.clock)
         Image(nsImage: LabelImage.render(model, scheme: scheme))
             .accessibilityLabel(model.accessibilityText)
-            .help("5-hour · weekly")
+            .task(id: model.help) { StatusItemTooltip.set(model.help) }
+    }
+}
+
+/// MenuBarExtra ignores `.help` on its label, so the tooltip goes on the status item's
+/// button directly. This app has a single status item.
+@MainActor
+enum StatusItemTooltip {
+    static func set(_ text: String) {
+        for window in NSApp.windows where window.className.contains("NSStatusBarWindow") {
+            if let button = statusButton(in: window.contentView) {
+                button.toolTip = text
+                return
+            }
+        }
+    }
+
+    private static func statusButton(in view: NSView?) -> NSStatusBarButton? {
+        guard let view else { return nil }
+        if let button = view as? NSStatusBarButton { return button }
+        for subview in view.subviews {
+            if let button = statusButton(in: subview) { return button }
+        }
+        return nil
     }
 }

@@ -149,6 +149,12 @@ public struct Money: Equatable, Sendable, Decodable {
         currency = c.lenient(String.self, .currency)
         exponent = c.lenient(Int.self, .exponent)
     }
+
+    /// The amount in major units (dollars), when the response gave one.
+    public var majorAmount: Double? {
+        guard let amountMinor else { return nil }
+        return Double(amountMinor) / pow(10, Double(exponent ?? 2))
+    }
 }
 
 public struct Spend: Equatable, Sendable, Decodable {

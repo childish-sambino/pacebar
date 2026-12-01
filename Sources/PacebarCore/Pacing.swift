@@ -1,0 +1,71 @@
+import Foundation
+
+/// The user's pacing choices. Everything is off until they opt in, except that a
+/// spend-only account gets dollar pacing on calendar time.
+public struct PacingSettings: Codable, Equatable, Sendable {
+    public var schedule: WorkSchedule
+    /// Pace the monthly spend row by workdays instead of calendar time.
+    public var monthlyByWorkTime: Bool
+    /// Pace weekly limits by workdays instead of calendar time.
+    public var weeklyByWorkTime: Bool
+
+    enum CodingKeys: String, CodingKey { case schedule, monthlyByWorkTime, weeklyByWorkTime }
+
+    public init(schedule: WorkSchedule = WorkSchedule(), monthlyByWorkTime: Bool = false, weeklyByWorkTime: Bool = false) {
+        self.schedule = schedule
+        self.monthlyByWorkTime = monthlyByWorkTime
+        self.weeklyByWorkTime = weeklyByWorkTime
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schedule = c.lenient(WorkSchedule.self, .schedule) ?? WorkSchedule()
+        monthlyByWorkTime = c.lenient(Bool.self, .monthlyByWorkTime) ?? false
+        weeklyByWorkTime = c.lenient(Bool.self, .weeklyByWorkTime) ?? false
+    }
+
+    public static let `default` = PacingSettings()
+
+    /// Nil or unreadable data gives the defaults.
+    public static func decode(_ data: Data?) -> PacingSettings {
+        guard let data, let settings = try? JSONDecoder().decode(PacingSettings.self, from: data) else { return .default }
+        return settings
+    }
+
+    /// Days off that ended before this date can never count again: a monthly period starts no
+    /// earlier than the UTC month start, and a weekly window reaches back at most a week.
+    public static func daysOffCutoff(now: Date, timeZone: TimeZone) -> LocalDate {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let monthStart = utc.dateInterval(of: .month, for: now)?.start ?? now
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = timeZone
+        return LocalDate(min(monthStart, now.addingTimeInterval(-8 * 86400)), calendar: local)
+    }
+
+    /// Dollar-paces the monthly spend row when the account is spend-only or the user opted in,
+    /// and puts the weekly rows on work time when they opted in. Every other row comes back as it was.
+    public func apply(to rows: [UsageRow], timeZone: TimeZone, locale: Locale, fetchedAt: Date) -> [UsageRow] {
+        let spendOnly = !rows.isEmpty && rows.allSatisfy(\.isSpend)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        calendar.locale = locale
+        let weekdays = schedule.resolvedWeekdays(calendar: calendar)
+        let work = WorkClock(schedule: schedule, weekdays: weekdays, timeZone: timeZone)
+        return rows.map { original in
+            var row = original
+            if row.isSpend {
+                guard spendOnly || monthlyByWorkTime else { return row }
+                let resetsAt = row.resetsAt ?? Window.nextMonthStart(after: fetchedAt)
+                let useWork = monthlyByWorkTime && !weekdays.isEmpty
+                row.resetsAt = resetsAt
+                row.windowLength = Window.month(endingAt: resetsAt)
+                row.clock = useWork ? .work(work) : .calendar
+                row.spendPacing = SpendPacing(usesWorkTime: useWork, timeZone: timeZone)
+            } else if row.windowLength == Window.week, weeklyByWorkTime, !weekdays.isEmpty {
+                row.clock = .work(work)
+            }
+            return row
+        }
+    }
+}

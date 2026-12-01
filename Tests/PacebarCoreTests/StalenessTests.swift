@@ -115,12 +115,19 @@ private func liveState(at date: Date) -> UsageViewState {
         .spendOnly: Expected(segments: ["$271"], level: .normal, dimmed: false),
         .scopedWeekly: Expected(segments: ["40%", "85%"], level: .warning, dimmed: false),
         .loading: Expected(segments: ["…"], level: .normal, dimmed: true),
+        .proWithSpend: Expected(segments: ["40%", "49%"], level: .normal, dimmed: false),
+        .spendOnPace: Expected(segments: ["$630"], level: .normal, dimmed: false),
+        .spendUnderPace: Expected(segments: ["$400"], level: .normal, dimmed: false),
+        .spendOverPace: Expected(segments: ["$760"], level: .normal, dimmed: false),
+        .spendEarlyInMonth: Expected(segments: ["$200"], level: .normal, dimmed: false),
+        .spendWeekend: Expected(segments: ["$780"], level: .normal, dimmed: false),
+        .staleRateLimited: Expected(segments: ["40%", "49%"], level: .normal, dimmed: true),
     ]
 
     @Test(arguments: Fixtures.Scenario.allCases)
     func scenarioLabels(scenario: Fixtures.Scenario) throws {
         let expected = try #require(Self.expectations[scenario])
-        let label = Fixtures.state(scenario).label(now: now)
+        let label = Fixtures.state(scenario).label(now: scenario.now)
         #expect(label.segments == expected.segments)
         #expect(label.level == expected.level)
         #expect(label.dimmed == expected.dimmed)
