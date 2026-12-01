@@ -137,6 +137,8 @@ public struct UsageViewState: Equatable, Sendable {
     /// When automatic polling resumes after a 429. Not an error, so it has no banner.
     public var nextCheck: Date?
     public var pacing: PacingSettings = .default
+    /// Days off read from the days-off file. They count toward pacing but never join `pacing.schedule`, which is what gets saved.
+    public var fileDaysOff: [DayOffRange] = []
     public var paceTimeZone: TimeZone = .current
     /// The last good response, kept so a settings change can rebuild the rows.
     public var response: UsageResponse?
@@ -160,7 +162,10 @@ public struct UsageViewState: Equatable, Sendable {
         case .success(let response):
             next.response = response
             next.locale = locale
-            next.rows = pacing.apply(to: UsageRows.make(from: response, locale: locale), timeZone: paceTimeZone, locale: locale, fetchedAt: now)
+            next.rows = pacing.apply(
+                to: UsageRows.make(from: response, locale: locale), timeZone: paceTimeZone, locale: locale, fetchedAt: now,
+                fileDaysOff: fileDaysOff
+            )
             next.fetchedAt = now
             next.problem = nil
         case .failure(.rateLimited):
@@ -173,12 +178,17 @@ public struct UsageViewState: Equatable, Sendable {
     }
 
     /// The same state under other pacing settings. Rows are rebuilt from the last response, so turning an option off restores them exactly.
-    public func repaced(_ pacing: PacingSettings, timeZone: TimeZone) -> UsageViewState {
+    /// `fileDaysOff` replaces the days off from the file when given, and otherwise the current ones stay.
+    public func repaced(_ pacing: PacingSettings, timeZone: TimeZone, fileDaysOff: [DayOffRange]? = nil) -> UsageViewState {
         var next = self
         next.pacing = pacing
         next.paceTimeZone = timeZone
+        if let fileDaysOff { next.fileDaysOff = fileDaysOff }
         if let response {
-            next.rows = pacing.apply(to: UsageRows.make(from: response, locale: locale), timeZone: timeZone, locale: locale, fetchedAt: fetchedAt ?? Date())
+            next.rows = pacing.apply(
+                to: UsageRows.make(from: response, locale: locale), timeZone: timeZone, locale: locale, fetchedAt: fetchedAt ?? Date(),
+                fileDaysOff: next.fileDaysOff
+            )
         }
         return next
     }
@@ -215,8 +225,8 @@ public struct UsageViewState: Equatable, Sendable {
         var labelRows = [session, weekly].compactMap { $0 }
         if labelRows.isEmpty, let first = rows.first { labelRows = [first] }
 
-        let segments: [String]
-        let levels: [Level]
+        var segments: [String]
+        var levels: [Level]
         if rows.isEmpty && fetchedAt == nil {
             segments = freshness == .loading ? ["…"] : ["–"]
             levels = [.normal]
@@ -232,6 +242,12 @@ public struct UsageViewState: Equatable, Sendable {
             // A row past its reset no longer counts. The level comes from the last known rows
             // even when they're stale, so a missed poll never hides a warning.
             levels = labelRows.map { $0.hasReset(now: now) ? .normal : $0.level }
+            // A lone spend row with a pace takes its text and tint from the chosen style, and over pace warns in
+            // every style. Stale numbers carry no pace, as in the popover.
+            if freshness == .fresh, labelRows.count == 1, let row = labelRows.first,
+               row.isSpend, !row.hasReset(now: now), let spend = row.spendPace(now: now) {
+                (segments, levels) = SpendText.label(pacing.spendLabel, row: row, spend, locale: locale)
+            }
         }
 
         let spoken: String

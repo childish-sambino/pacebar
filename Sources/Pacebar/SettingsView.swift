@@ -1,3 +1,4 @@
+import AppKit
 import PacebarCore
 import SwiftUI
 
@@ -7,11 +8,20 @@ struct SettingsView: View {
 
     var body: some View {
         let state = store.state
-        // With no rows yet (before the first poll) both choices show.
+        // With no rows yet (before the first poll) every choice shows.
         PacingForm(
             settings: $store.pacing,
             hasSpendRow: state.rows.isEmpty || state.hasSpendRow,
-            hasWeeklyRow: state.rows.isEmpty || state.hasWeeklyRow
+            hasWeeklyRow: state.rows.isEmpty || state.hasWeeklyRow,
+            isSpendOnly: state.rows.isEmpty || state.isSpendOnly,
+            file: store.daysOffFile,
+            filePath: DaysOffFile.displayPath(store.daysOffURL),
+            onOpenFile: { store.openDaysOffFile() },
+            onAskClaude: { store.askClaudeCode() },
+            onCopyPrompt: { prompt in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(prompt, forType: .string)
+            }
         )
         .onAppear { store.settingsAppeared(now: Date()) }
     }
@@ -21,23 +31,43 @@ struct PacingForm: View {
     @Binding var settings: PacingSettings
     let hasSpendRow: Bool
     let hasWeeklyRow: Bool
+    /// The menu bar label only has a choice of style on a spend-only account.
+    let isSpendOnly: Bool
     /// Seeds the days-off pickers.
     var today = Date()
     var calendar: Calendar
     var locale: Locale
+    /// Days off read from the days-off file, shown read-only beside the saved ones.
+    let file: DaysOffFile.Contents
+    /// The file's path with the home directory shown as `~`.
+    let filePath: String
+    let onOpenFile: () -> Void
+    let onAskClaude: () -> Void
+    /// Receives the prompt to put on the pasteboard.
+    let onCopyPrompt: (String) -> Void
 
     @State private var from: Date
     @State private var to: Date
     @State private var toFollowsFrom = true
+    /// When the prompt was copied; a note shows under the buttons until the task below clears it.
+    @State private var copiedAt: Date?
 
     init(
-        settings: Binding<PacingSettings>, hasSpendRow: Bool, hasWeeklyRow: Bool, today: Date = Date(),
-        calendar: Calendar = .current, locale: Locale = .current
+        settings: Binding<PacingSettings>, hasSpendRow: Bool, hasWeeklyRow: Bool, isSpendOnly: Bool = false, today: Date = Date(),
+        calendar: Calendar = .current, locale: Locale = .current,
+        file: DaysOffFile.Contents = .missing, filePath: String = "~/.config/pacebar/days-off.txt",
+        onOpenFile: @escaping () -> Void = {}, onAskClaude: @escaping () -> Void = {}, onCopyPrompt: @escaping (String) -> Void = { _ in }
     ) {
         _settings = settings
         self.hasSpendRow = hasSpendRow
         self.hasWeeklyRow = hasWeeklyRow
+        self.isSpendOnly = isSpendOnly
         self.today = today
+        self.file = file
+        self.filePath = filePath
+        self.onOpenFile = onOpenFile
+        self.onAskClaude = onAskClaude
+        self.onCopyPrompt = onCopyPrompt
         self.calendar = calendar
         self.locale = locale
         let day = calendar.startOfDay(for: today)
@@ -51,19 +81,23 @@ struct PacingForm: View {
     }
 
     /// The window fits the form until the days-off list gets long, then holds this height and scrolls.
-    static let fitsDaysOff = 5
-    static let scrollingHeight: CGFloat = 700
+    /// The tallest fitted form (a spend-only account before its first poll, so both pacing switches and the
+    /// Menu bar section show, hours on, `fitsDaysOff` rows, a three-line file warning, and the copied note)
+    /// measures 780 pt, so the scrolling height is above it and crossing the threshold never shrinks the window.
+    static let fitsDaysOff = 3
+    static let scrollingHeight: CGFloat = 800
 
     var body: some View {
         let form = Form {
+            if isSpendOnly { menuBarSection }
             if hasSpendRow || hasWeeklyRow { pacingSection }
             workTimeSection.disabled(!pacingIsOn)
-            daysOffSection.disabled(!pacingIsOn)
+            daysOffSection
         }
         .formStyle(.grouped)
         .environment(\.calendar, calendar)
         .environment(\.locale, locale)
-        if settings.schedule.daysOff.count <= Self.fitsDaysOff {
+        if daysOffRows.count <= Self.fitsDaysOff {
             form.frame(width: 460).fixedSize(horizontal: false, vertical: true)
         } else {
             form.frame(width: 460, height: Self.scrollingHeight)
@@ -84,6 +118,29 @@ struct PacingForm: View {
                 : "Every day counts toward your pace. Turn \(hasSpendRow && hasWeeklyRow ? "one" : "this") on to count only the workdays, hours, and days off below.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
+        }
+    }
+
+    // MARK: Menu bar
+
+    private static func exampleText(_ style: SpendLabelStyle) -> String {
+        switch style {
+        case .dollars: "Dollars spent ($271)"
+        case .pace: "Pace ($185 under)"
+        case .signed: "Signed pace (\u{2212}$185, + is over)"
+        case .leftToday: "Left today ($37 left)"
+        case .percentAndPace: "Percent and pace (54% \u{00B7} $185 under)"
+        }
+    }
+
+    private var menuBarSection: some View {
+        Section {
+            Picker("Show", selection: $settings.spendLabel) {
+                ForEach(SpendLabelStyle.allCases, id: \.self) { Text(Self.exampleText($0)).tag($0) }
+            }
+            .pickerStyle(.menu)
+        } header: {
+            Text("Menu bar")
         }
     }
 
@@ -164,8 +221,25 @@ struct PacingForm: View {
 
     // MARK: Days off
 
-    private var sortedDaysOff: [DayOffRange] {
-        settings.schedule.daysOff.sorted { ($0.first, $0.last) < ($1.first, $1.last) }
+    /// One line of the days-off list: a saved range, which can be removed, or an entry from the file, which can't.
+    private struct DaysOffRow: Identifiable {
+        let id: String
+        let range: DayOffRange
+        let label: String?
+        let isFromFile: Bool
+    }
+
+    /// Saved and file days off together, in date order. File entries that ended before every pacing period are left out,
+    /// as saved ones are pruned.
+    private var daysOffRows: [DaysOffRow] {
+        let cutoff = PacingSettings.daysOffCutoff(now: today, timeZone: calendar.timeZone)
+        let saved = settings.schedule.daysOff.map {
+            DaysOffRow(id: "saved-\($0.first)..\($0.last)", range: $0, label: nil, isFromFile: false)
+        }
+        let fromFile = file.entries.enumerated().filter { $0.element.range.last >= cutoff }.map {
+            DaysOffRow(id: "file-\($0.offset)", range: $0.element.range, label: $0.element.label, isFromFile: true)
+        }
+        return (saved + fromFile).sorted { ($0.range.first, $0.range.last, $0.id) < ($1.range.first, $1.range.last, $1.id) }
     }
 
     private func dates(_ range: DayOffRange) -> String {
@@ -179,41 +253,111 @@ struct PacingForm: View {
     }
 
     private var daysOffSection: some View {
-        Section {
-            if settings.schedule.daysOff.isEmpty {
-                Text("No days off yet. Add holidays and time off so they don't count as work time.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(sortedDaysOff, id: \.self) { range in
-                HStack {
-                    Text(dates(range))
-                    Spacer()
-                    Button(role: .destructive) {
-                        settings.schedule.daysOff.removeAll { $0 == range }
-                    } label: {
-                        Image(systemName: "minus.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove \(dates(range))")
+        let rows = daysOffRows
+        return Section {
+            Group {
+                if rows.isEmpty {
+                    Text("No days off yet.").foregroundStyle(.secondary)
                 }
-            }
-            LabeledContent("Add days off") {
-                HStack(spacing: 6) {
-                    DayButton(label: "From", date: $from, calendar: calendar, locale: locale)
-                        .onChange(of: from) { _, new in
-                            if toFollowsFrom || to < new { to = new }
+                ForEach(rows) { row in
+                    HStack {
+                        Text(dates(row.range))
+                        if let label = row.label {
+                            Text(label).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                         }
-                    Text("to")
-                    DayButton(
-                        label: "To", date: Binding(get: { max(to, from) }, set: { to = $0; toFollowsFrom = false }),
-                        earliest: from, calendar: calendar, locale: locale
-                    )
-                    Button("Add", action: addRange).disabled(settings.schedule.daysOff.contains(pickedRange))
+                        Spacer()
+                        if row.isFromFile {
+                            Image(systemName: "doc.text").foregroundStyle(.secondary)
+                                .help("From days-off.txt. Edit the file to change it.")
+                                .accessibilityLabel("From days-off.txt")
+                        } else {
+                            Button(role: .destructive) {
+                                settings.schedule.daysOff.removeAll { $0 == row.range }
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove \(dates(row.range))")
+                        }
+                    }
+                }
+                LabeledContent("Add days off") {
+                    HStack(spacing: 6) {
+                        DayButton(label: "From", date: $from, calendar: calendar, locale: locale)
+                            .onChange(of: from) { _, new in
+                                if toFollowsFrom || to < new { to = new }
+                            }
+                        Text("to")
+                        DayButton(
+                            label: "To", date: Binding(get: { max(to, from) }, set: { to = $0; toFollowsFrom = false }),
+                            earliest: from, calendar: calendar, locale: locale
+                        )
+                        Button("Add", action: addRange).disabled(isListed)
+                    }
                 }
             }
+            .disabled(!pacingIsOn)
         } header: {
             Text("Days off")
+        } footer: {
+            daysOffFooter
         }
+    }
+
+    private func footerText(_ text: Text) -> some View {
+        text.font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+    }
+
+    /// What is wrong with the file: it couldn't be read, or the first bad line and how many more there are.
+    private var fileWarning: String? {
+        if let readError = file.readError { return readError }
+        guard let first = file.errors.first else { return nil }
+        let more = file.errors.count - 1
+        let others = more == 0 ? "" : more == 1 ? ", and 1 more line" : ", and \(more) more lines"
+        return "Skipped line \(first.line): \u{201C}\(first.text)\u{201D} isn't a date or date range\(others)."
+    }
+
+    private var daysOffFooter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if daysOffRows.contains(where: \.isFromFile) {
+                footerText(Text("Days off marked \(Image(systemName: "doc.text")) come from days-off.txt. Edit the file to change them."))
+            } else {
+                footerText(Text("Claude can look up your company holidays and time off and add them to days-off.txt."))
+            }
+            if let fileWarning {
+                Label {
+                    footerText(Text(fileWarning))
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
+                }
+                .lineLimit(3).truncationMode(.tail)
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Open File", action: onOpenFile)
+                Button("Copy Prompt") {
+                    onCopyPrompt(DaysOffFile.claudePrompt(path: filePath))
+                    copiedAt = Date()
+                }
+                .help("Copies instructions for Claude to find your holidays and time off and add them to days-off.txt")
+                Button("Ask Claude Code", action: onAskClaude)
+                    .help("Opens Claude Code in Terminal to find your holidays and time off and add them to days-off.txt")
+            }
+            if copiedAt != nil {
+                footerText(Text("Copied. Paste it into Claude, and it will look up your holidays and time off."))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
+        .task(id: copiedAt) {
+            guard copiedAt != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { copiedAt = nil }
+        }
+    }
+
+    /// The picked range is already in the saved list or the file.
+    private var isListed: Bool {
+        settings.schedule.daysOff.contains(pickedRange) || file.entries.contains { $0.range == pickedRange }
     }
 
     private var pickedRange: DayOffRange {
@@ -222,7 +366,7 @@ struct PacingForm: View {
 
     private func addRange() {
         let range = pickedRange
-        if !settings.schedule.daysOff.contains(range) { settings.schedule.daysOff.append(range) }
+        if !isListed { settings.schedule.daysOff.append(range) }
         to = from
         toFollowsFrom = true
     }

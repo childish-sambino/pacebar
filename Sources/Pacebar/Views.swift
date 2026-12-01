@@ -448,7 +448,10 @@ struct MenuContent: View {
                 onQuit: { NSApp.terminate(nil) }
             )
         }
-        .onAppear { store.refreshIfOlder(than: 60) }
+        .onAppear {
+            store.checkDaysOffFile()
+            store.refreshIfOlder(than: 60)
+        }
     }
 }
 

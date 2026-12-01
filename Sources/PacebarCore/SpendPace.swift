@@ -124,6 +124,41 @@ public enum SpendText {
         pace.backOnPaceAt.map { ResetText.when($0, now: now, timeZone: pace.timeZone, locale: locale, monthScale: false) }
     }
 
+    /// "$246 under", "On pace", or "$114 over".
+    private static func paceText(_ pace: SpendPace, locale: Locale) -> String {
+        switch pace.status {
+        case .under: "\(gap(pace, locale: locale)) under"
+        case .onPace: "On pace"
+        case .over: "\(gap(pace, locale: locale)) over"
+        }
+    }
+
+    /// The menu bar label of a lone spend row, with a level for each segment. The row's 80% and 95% level
+    /// stays on the percent. Over pace adds a warning to the one segment that carries the pace, unless the
+    /// percent is already hot, so a label never holds two pills.
+    public static func label(
+        _ style: SpendLabelStyle, row: UsageRow, _ pace: SpendPace, locale: Locale
+    ) -> (segments: [String], levels: [Level]) {
+        let paceLevel: Level = pace.isOver ? .warning : .normal
+        let text: String
+        switch style {
+        case .dollars:
+            text = row.labelAmount ?? row.percentText
+        case .pace:
+            text = paceText(pace, locale: locale)
+        case .signed:
+            let size = abs(pace.delta)
+            text = isNothingLeft(size, pace)
+                ? money(0, pace, locale: locale)
+                : (pace.delta > 0 ? "+" : "\u{2212}") + money(size, pace, locale: locale)
+        case .leftToday:
+            text = pace.allowanceToday.map { "\(money(max(0, $0), pace, locale: locale)) left" } ?? "Off hours"
+        case .percentAndPace:
+            return ([row.percentText, paceText(pace, locale: locale)], [row.level, row.level >= .warning ? .normal : paceLevel])
+        }
+        return ([text], [max(row.level, paceLevel)])
+    }
+
     /// The popover's pace block. On or under pace it is one line that leads with what is left today.
     /// Over pace the second line says when spend gets back on pace if it stops.
     public static func paceLine(_ pace: SpendPace, now: Date, locale: Locale) -> (primary: String, secondary: String?, isOver: Bool) {

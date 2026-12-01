@@ -22,7 +22,40 @@ Pacebar polls every minute, and again when the popover opens if the numbers are 
 
 Open Settings from the gear in the popover or with ⌘,. Spend-only accounts pace by calendar time until you turn on "Pace monthly spend by workdays", and a quiet "Pace by workdays in Settings…" line under the row points there until you've opened Settings once. Each pacing choice shows only when the account has that kind of row, and "Pace weekly limits by workdays" moves the weekly notches the same way.
 
-Work time counts whole days on the weekdays your region treats as working days, with no hours. Check other weekdays in or out, or turn on "Only count work hours" to set a start and end time. A day off counts as zero work time. Days off are an in-app list of local dates, and a range drops off the list once it is behind every pacing period. Nothing reads your calendar.
+Work time counts whole days on the weekdays your region treats as working days, with no hours. Check other weekdays in or out, or turn on "Only count work hours" to set a start and end time. A day off counts as zero work time. Days off are an in-app list of local dates, plus any you keep in a file (see below), and a range drops off the in-app list once it is behind every pacing period. Nothing reads your calendar.
+
+On a spend-only account the menu bar label shows dollars spent by default. The "Menu bar" section in Settings, which appears only on that kind of account, can switch it to the pace instead: "$185 under", "On pace", or "$114 over"; the signed gap, such as "−$185" ("+" is over); what is left to spend today ("$37 left", or "Off hours" when no work time is left); or the percent used followed by the pace. Over pace puts an amber pill on the label in every style, and the 80% and 95% pills still show. The tooltip keeps the full sentence.
+
+### Days off from a file
+
+You can also keep company holidays and time off in a plain text file. Pacebar reads `$XDG_CONFIG_HOME/pacebar/days-off.txt` when that variable is set to an absolute path, and `~/.config/pacebar/days-off.txt` otherwise. A missing file is fine, and "Open File" in Settings creates it with a comment that shows the format. `XDG_CONFIG_HOME` only reaches Pacebar when it is set for apps with `launchctl setenv XDG_CONFIG_HOME /path`, because a shell's rc file doesn't affect apps that launchd starts or that open at login. Pacebar adds the file's days to the in-app list and never writes to the file, so you can edit it in any editor. It checks the file's modification date about every 30 seconds, when the popover opens, and when Settings opens, so a change shows up without a restart. Settings lists the file's days as read-only rows, marked with a document icon and with the label after the dates.
+
+One entry per line: a date as `YYYY-MM-DD`, or a range `YYYY-MM-DD..YYYY-MM-DD` that includes both ends, then optionally some whitespace and a label. Blank lines and lines starting with `#` are ignored. A line is skipped, and Settings names the first one, when it has a reversed range, a date that doesn't exist, or a label that starts with another date or with a separator and a date, such as `2027-01-01 to 2027-01-05`.
+
+```
+# Company holidays 2027
+2027-01-01  New Year's Day
+2027-05-31  Memorial Day
+2027-07-05  Independence Day (observed)
+2027-09-06  Labor Day
+2027-11-25..2027-11-26  Thanksgiving
+2027-12-24..2027-12-25  Christmas
+
+# PTO
+2027-03-15..2027-03-19  Spring break
+```
+
+Days off only count once a "Pace … by workdays" switch is on.
+
+To have Claude find your holidays and time off and fill the file in, click Ask Claude Code in Settings. It opens Claude Code in Terminal, in the file's folder, with the prompt below. Claude looks through whatever it can reach (your calendar, email, and company docs) and asks you about anything it can't confirm. Copy Prompt copies the same prompt, with your real path filled in, for any other Claude chat. A chat that can't edit files replies with the lines to paste into the file.
+
+```
+Find my company holidays and my time off (PTO, vacation, out-of-office days) from today through the next 12 months, and add them to my Pacebar days-off file at ~/.config/pacebar/days-off.txt. Look in whatever you can reach: my work calendar (all-day holiday and out-of-office events), my email (time-off approvals, holiday schedule announcements), and company docs, wiki, or HR pages. Only add dates you found in a source. If you can't find the company's holiday list or can't confirm a date, ask me instead of guessing.
+
+Create the file if it's missing, and keep everything already in it. Add one line per day off: YYYY-MM-DD for a single day, or YYYY-MM-DD..YYYY-MM-DD for consecutive days (both ends included), then two spaces and a short label. Put company holidays under a "# Company holidays YYYY" comment and time off under "# PTO". Skip dates the file already covers. If you can't edit files on my Mac, reply with only the lines to add, in one code block, so I can paste them into the file myself.
+
+When you're done, list the lines you added and where you found each one.
+```
 
 ## Requirements
 

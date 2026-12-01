@@ -133,6 +133,13 @@ public struct WorkSchedule: Equatable, Codable, Sendable {
         return days
     }
 
+    /// This schedule with `extra` days off added, skipping ranges it already has.
+    public func addingDaysOff(_ extra: [DayOffRange]) -> WorkSchedule {
+        var next = self
+        for range in extra where !next.daysOff.contains(range) { next.daysOff.append(range) }
+        return next
+    }
+
     public func pruningDaysOff(endedBefore cutoff: LocalDate) -> WorkSchedule {
         var next = self
         next.daysOff.removeAll { $0.last < cutoff }

@@ -25,6 +25,18 @@ public enum Fixtures {
         return settings
     }
 
+    /// A days-off file with three entries (one labeled) and one bad line, for the Settings snapshot.
+    public static var sampleDaysOffFile: DaysOffFile.Contents {
+        let parsed = DaysOffFile.parse("""
+            # Company holidays 2026
+            2026-01-19  MLK Day
+            2025-12-01
+            2026-03-16..2026-03-20
+            2026-13-01
+            """)
+        return DaysOffFile.Contents(entries: parsed.entries, errors: parsed.errors, modified: paceNow)
+    }
+
     // Body of a live Pro-plan response captured with probe.sh.
     public static let liveProJSON = #"""
 {
@@ -228,9 +240,13 @@ public enum Fixtures {
 
     /// Every scenario is evaluated at its `now`; the reset times are set relative
     /// to it, so elapsed fractions and projections are deterministic.
-    public static func state(_ scenario: Scenario, locale: Locale = Locale(identifier: "en_US")) -> UsageViewState {
+    public static func state(
+        _ scenario: Scenario, locale: Locale = Locale(identifier: "en_US"), spendLabel: SpendLabelStyle = .dollars
+    ) -> UsageViewState {
         let now = scenario.now
-        let initial = UsageViewState.initial.repaced(scenario.pacing, timeZone: timeZone)
+        var pacing = scenario.pacing
+        pacing.spendLabel = spendLabel
+        let initial = UsageViewState.initial.repaced(pacing, timeZone: timeZone)
         let recent = now.addingTimeInterval(-60)
         let hours: (Double) -> TimeInterval = { $0 * 3600 }
         let calm = live(sessionLeft: hours(2.5), weeklyLeft: hours(72))

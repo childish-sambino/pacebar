@@ -118,8 +118,8 @@ private func liveState(at date: Date) -> UsageViewState {
         .proWithSpend: Expected(segments: ["40%", "49%"], level: .normal, dimmed: false),
         .spendOnPace: Expected(segments: ["$630"], level: .normal, dimmed: false),
         .spendUnderPace: Expected(segments: ["$400"], level: .normal, dimmed: false),
-        .spendOverPace: Expected(segments: ["$760"], level: .normal, dimmed: false),
-        .spendEarlyInMonth: Expected(segments: ["$200"], level: .normal, dimmed: false),
+        .spendOverPace: Expected(segments: ["$760"], level: .warning, dimmed: false),
+        .spendEarlyInMonth: Expected(segments: ["$200"], level: .warning, dimmed: false),
         .spendWeekend: Expected(segments: ["$780"], level: .normal, dimmed: false),
         .staleRateLimited: Expected(segments: ["40%", "49%"], level: .normal, dimmed: true),
     ]

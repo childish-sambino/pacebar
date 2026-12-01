@@ -1,5 +1,19 @@
 import Foundation
 
+/// What the menu bar label of a spend-only account shows.
+public enum SpendLabelStyle: String, Codable, CaseIterable, Sendable {
+    /// Dollars spent: "$271".
+    case dollars
+    /// "$185 under", "On pace", or "$114 over".
+    case pace
+    /// "−$185", "±$0", or "+$114".
+    case signed
+    /// What can still be spent today: "$37 today", or "Off today" when no work time is left.
+    case leftToday
+    /// "54% · $185 under": the percent used, then the pace.
+    case percentAndPace
+}
+
 /// The user's pacing choices. Everything is off until they opt in, except that a
 /// spend-only account gets dollar pacing on calendar time.
 public struct PacingSettings: Codable, Equatable, Sendable {
@@ -8,13 +22,19 @@ public struct PacingSettings: Codable, Equatable, Sendable {
     public var monthlyByWorkTime: Bool
     /// Pace weekly limits by workdays instead of calendar time.
     public var weeklyByWorkTime: Bool
+    /// What the menu bar label shows on a spend-only account.
+    public var spendLabel: SpendLabelStyle
 
-    enum CodingKeys: String, CodingKey { case schedule, monthlyByWorkTime, weeklyByWorkTime }
+    enum CodingKeys: String, CodingKey { case schedule, monthlyByWorkTime, weeklyByWorkTime, spendLabel }
 
-    public init(schedule: WorkSchedule = WorkSchedule(), monthlyByWorkTime: Bool = false, weeklyByWorkTime: Bool = false) {
+    public init(
+        schedule: WorkSchedule = WorkSchedule(), monthlyByWorkTime: Bool = false, weeklyByWorkTime: Bool = false,
+        spendLabel: SpendLabelStyle = .dollars
+    ) {
         self.schedule = schedule
         self.monthlyByWorkTime = monthlyByWorkTime
         self.weeklyByWorkTime = weeklyByWorkTime
+        self.spendLabel = spendLabel
     }
 
     public init(from decoder: Decoder) throws {
@@ -22,6 +42,7 @@ public struct PacingSettings: Codable, Equatable, Sendable {
         schedule = c.lenient(WorkSchedule.self, .schedule) ?? WorkSchedule()
         monthlyByWorkTime = c.lenient(Bool.self, .monthlyByWorkTime) ?? false
         weeklyByWorkTime = c.lenient(Bool.self, .weeklyByWorkTime) ?? false
+        spendLabel = c.lenient(SpendLabelStyle.self, .spendLabel) ?? .dollars
     }
 
     public static let `default` = PacingSettings()
@@ -45,13 +66,16 @@ public struct PacingSettings: Codable, Equatable, Sendable {
 
     /// Dollar-paces the monthly spend row when the account is spend-only or the user opted in,
     /// and puts the weekly rows on work time when they opted in. Every other row comes back as it was.
-    public func apply(to rows: [UsageRow], timeZone: TimeZone, locale: Locale, fetchedAt: Date) -> [UsageRow] {
+    /// `fileDaysOff` are days off from the days-off file, counted alongside the ones in `schedule`.
+    public func apply(
+        to rows: [UsageRow], timeZone: TimeZone, locale: Locale, fetchedAt: Date, fileDaysOff: [DayOffRange] = []
+    ) -> [UsageRow] {
         let spendOnly = !rows.isEmpty && rows.allSatisfy(\.isSpend)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         calendar.locale = locale
         let weekdays = schedule.resolvedWeekdays(calendar: calendar)
-        let work = WorkClock(schedule: schedule, weekdays: weekdays, timeZone: timeZone)
+        let work = WorkClock(schedule: schedule.addingDaysOff(fileDaysOff), weekdays: weekdays, timeZone: timeZone)
         return rows.map { original in
             var row = original
             if row.isSpend {

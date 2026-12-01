@@ -122,7 +122,7 @@ struct Notifier {
 @Observable
 final class UsageStore {
     private(set) var state = UsageViewState.initial
-    /// Ticks every 30 s so the menu bar label notices staleness and passed resets between polls.
+    /// Ticks every 30 s so the menu bar label notices staleness and passed resets between polls, and the days-off file is checked.
     private(set) var clock = Date()
 
     private var ledger: AlertLedger
@@ -149,6 +149,10 @@ final class UsageStore {
     /// Whether Settings has been opened, which retires the workday hint in the popover.
     private(set) var settingsSeen: Bool
 
+    /// Where the days-off file lives, and what was last read from it. It joins the schedule for pacing but is never saved with `pacing`.
+    let daysOffURL: URL
+    private(set) var daysOffFile: DaysOffFile.Contents
+
     init() {
         notifier = Bundle.main.bundleIdentifier != nil ? Notifier(logger: logger) : nil
         ledger = UserDefaults.standard.data(forKey: Self.ledgerKey)
@@ -156,11 +160,60 @@ final class UsageStore {
         let saved = PacingSettings.decode(UserDefaults.standard.data(forKey: Self.pacingKey))
         pacing = saved
         settingsSeen = UserDefaults.standard.bool(forKey: Self.settingsSeenKey)
-        state = UsageViewState.initial.repaced(saved, timeZone: .autoupdatingCurrent)
+        let url = DaysOffFile.url()
+        let file = DaysOffFile.load(at: url)
+        daysOffURL = url
+        daysOffFile = file
+        state = UsageViewState.initial.repaced(saved, timeZone: .autoupdatingCurrent, fileDaysOff: file.ranges)
+    }
+
+    /// Re-reads the days-off file when it appeared, vanished, was edited, or couldn't be read last time, and re-paces the rows.
+    func checkDaysOffFile() {
+        guard DaysOffFile.needsReload(current: daysOffFile, modifiedNow: DaysOffFile.modificationDate(at: daysOffURL)) else { return }
+        let loaded = DaysOffFile.load(at: daysOffURL)
+        guard loaded != daysOffFile else { return }
+        daysOffFile = loaded
+        state = state.repaced(pacing, timeZone: .autoupdatingCurrent, fileDaysOff: loaded.ranges)
+    }
+
+    /// Opens the days-off file in its default app, creating it first with a comment that shows the format.
+    func openDaysOffFile() {
+        do {
+            try DaysOffFile.createIfMissing(at: daysOffURL)
+        } catch {
+            logger.error("couldn't create the days-off file: \(error.localizedDescription, privacy: .public)")
+            daysOffFile.readError = "Couldn't create \(daysOffURL.lastPathComponent): \(error.localizedDescription)"
+            return
+        }
+        checkDaysOffFile()
+        NSWorkspace.shared.open(daysOffURL)
+    }
+
+    /// Opens Terminal running Claude Code in the days-off file's folder, with the prompt that has it find
+    /// the holidays and time off and write them into the file.
+    func askClaudeCode() {
+        do {
+            try DaysOffFile.createIfMissing(at: daysOffURL)
+            let folder = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent(Bundle.main.bundleIdentifier ?? "pacebar", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let script = folder.appendingPathComponent("ask-claude.command")
+            let prompt = DaysOffFile.claudePrompt(path: DaysOffFile.displayPath(daysOffURL))
+            let text = DaysOffFile.claudeCodeScript(prompt: prompt, directory: daysOffURL.deletingLastPathComponent().path)
+            try Data(text.utf8).write(to: script, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+            checkDaysOffFile()
+            NSWorkspace.shared.open(script)
+        } catch {
+            logger.error("couldn't start Claude Code: \(error.localizedDescription, privacy: .public)")
+            daysOffFile.readError = "Couldn't start Claude Code: \(error.localizedDescription)"
+        }
     }
 
     /// Called each time the Settings window opens: retires the hint and drops days off that are behind every pacing window.
+    /// Only the saved list is pruned; the file is left alone.
     func settingsAppeared(now: Date) {
+        checkDaysOffFile()
         if !settingsSeen {
             settingsSeen = true
             UserDefaults.standard.set(true, forKey: Self.settingsSeenKey)
@@ -186,6 +239,7 @@ final class UsageStore {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30), clock: .continuous)
                 clock = Date()
+                checkDaysOffFile()
             }
         }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(

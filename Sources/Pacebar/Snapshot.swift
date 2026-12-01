@@ -91,16 +91,65 @@ struct LabelSheet: View {
     }
 }
 
+/// The label of a spend-only account in every style, in each pace state, over a menu bar strip.
+struct SpendLabelSheet: View {
+    let scheme: ColorScheme
+
+    private static let columns: [(title: String, scenario: Fixtures.Scenario)] = [
+        ("under", .spendUnderPace), ("on pace", .spendOnPace), ("over", .spendOverPace), ("weekend", .spendWeekend),
+    ]
+    private static let names: [SpendLabelStyle: String] = [
+        .dollars: "dollars", .pace: "pace", .signed: "signed", .leftToday: "leftToday", .percentAndPace: "percentAndPace",
+    ]
+    private static let nameWidth: CGFloat = 110
+    private static let cellWidth: CGFloat = 130
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Text("").frame(width: Self.nameWidth, alignment: .leading)
+                ForEach(Self.columns, id: \.title) { column in
+                    Text(column.title).frame(width: Self.cellWidth, alignment: .leading)
+                }
+            }
+            .font(.caption).foregroundStyle(Palette.quiet).frame(height: 20)
+            ForEach(SpendLabelStyle.allCases, id: \.self) { style in
+                HStack(spacing: 0) {
+                    Text(Self.names[style] ?? style.rawValue).font(.caption)
+                        .foregroundStyle(scheme == .dark ? Color.white : Color.black)
+                        .frame(width: Self.nameWidth, alignment: .leading)
+                    ForEach(Self.columns, id: \.title) { column in
+                        let state = Fixtures.state(column.scenario, locale: snapshotLocale, spendLabel: style)
+                        HStack(spacing: 0) {
+                            RenderedLabel(model: state.label(now: column.scenario.now), scheme: scheme)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(width: Self.cellWidth)
+                    }
+                }
+                .frame(height: 24)
+                .background(Palette.menuBar(scheme))
+            }
+        }
+        .padding(10)
+        .background(Palette.desktop(scheme))
+        .environment(\.colorScheme, scheme)
+    }
+}
+
 /// A Settings form with its own state, so a snapshot can start from any settings.
 struct SettingsSample: View {
     @State var settings: PacingSettings
     let hasSpendRow: Bool
     let hasWeeklyRow: Bool
+    var isSpendOnly = false
+    var file = DaysOffFile.Contents.missing
 
     var body: some View {
+        // The path is fixed so a snapshot never shows the machine's home directory.
         PacingForm(
-            settings: $settings, hasSpendRow: hasSpendRow, hasWeeklyRow: hasWeeklyRow, today: Fixtures.paceNow,
-            calendar: snapshotCalendar, locale: snapshotLocale
+            settings: $settings, hasSpendRow: hasSpendRow, hasWeeklyRow: hasWeeklyRow, isSpendOnly: isSpendOnly, today: Fixtures.paceNow,
+            calendar: snapshotCalendar, locale: snapshotLocale, file: file, filePath: "~/.config/pacebar/days-off.txt"
         )
     }
 }
@@ -176,14 +225,16 @@ enum Snapshot {
         }
         for (scheme, name) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
             save(LabelSheet(scheme: scheme), as: "labels-on-wallpaper-\(name).png")
+            save(SpendLabelSheet(scheme: scheme), as: "spend-labels-\(name).png")
         }
         // A Pro account has only weekly limits to pace; a spend-only seat has only the monthly row.
         var proSettings = PacingSettings.default
         proSettings.weeklyByWorkTime = true
         let samples: [(String, SettingsSample)] = [
             ("settings-pro", SettingsSample(settings: proSettings, hasSpendRow: false, hasWeeklyRow: true)),
-            ("settings-spend-only-defaults", SettingsSample(settings: .default, hasSpendRow: true, hasWeeklyRow: false)),
-            ("settings-spend-only-opted-in", SettingsSample(settings: Fixtures.sampleSettings, hasSpendRow: true, hasWeeklyRow: false)),
+            ("settings-spend-only-defaults", SettingsSample(settings: .default, hasSpendRow: true, hasWeeklyRow: false, isSpendOnly: true)),
+            ("settings-spend-only-opted-in", SettingsSample(settings: Fixtures.sampleSettings, hasSpendRow: true, hasWeeklyRow: false, isSpendOnly: true)),
+            ("settings-days-off-file", SettingsSample(settings: Fixtures.sampleSettings, hasSpendRow: true, hasWeeklyRow: false, isSpendOnly: true, file: Fixtures.sampleDaysOffFile)),
         ]
         for (scheme, name) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
             for (file, sample) in samples {
