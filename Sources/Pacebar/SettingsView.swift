@@ -50,8 +50,12 @@ struct PacingForm: View {
         (hasSpendRow && settings.monthlyByWorkTime) || (hasWeeklyRow && settings.weeklyByWorkTime)
     }
 
+    /// The window fits the form until the days-off list gets long, then holds this height and scrolls.
+    static let fitsDaysOff = 5
+    static let scrollingHeight: CGFloat = 700
+
     var body: some View {
-        Form {
+        let form = Form {
             if hasSpendRow || hasWeeklyRow { pacingSection }
             workTimeSection.disabled(!pacingIsOn)
             daysOffSection.disabled(!pacingIsOn)
@@ -59,7 +63,11 @@ struct PacingForm: View {
         .formStyle(.grouped)
         .environment(\.calendar, calendar)
         .environment(\.locale, locale)
-        .frame(width: 460)
+        if settings.schedule.daysOff.count <= Self.fitsDaysOff {
+            form.frame(width: 460).fixedSize(horizontal: false, vertical: true)
+        } else {
+            form.frame(width: 460, height: Self.scrollingHeight)
+        }
     }
 
     // MARK: Pacing
@@ -73,7 +81,7 @@ struct PacingForm: View {
         } footer: {
             Text(pacingIsOn
                 ? "Only the workdays, hours, and days off below count toward your pace."
-                : "Every day counts toward your pace. Turn this on to count only the workdays, hours, and days off below.")
+                : "Every day counts toward your pace. Turn \(hasSpendRow && hasWeeklyRow ? "one" : "this") on to count only the workdays, hours, and days off below.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
         }
@@ -191,17 +199,17 @@ struct PacingForm: View {
             }
             LabeledContent("Add days off") {
                 HStack(spacing: 6) {
-                    DatePicker("From", selection: $from, displayedComponents: .date)
-                        .datePickerStyle(.compact)
+                    DayButton(label: "From", date: $from, calendar: calendar, locale: locale)
                         .onChange(of: from) { _, new in
                             if toFollowsFrom || to < new { to = new }
                         }
                     Text("to")
-                    DatePicker("To", selection: Binding(get: { max(to, from) }, set: { to = $0; toFollowsFrom = false }), in: from..., displayedComponents: .date)
-                        .datePickerStyle(.compact)
+                    DayButton(
+                        label: "To", date: Binding(get: { max(to, from) }, set: { to = $0; toFollowsFrom = false }),
+                        earliest: from, calendar: calendar, locale: locale
+                    )
                     Button("Add", action: addRange).disabled(settings.schedule.daysOff.contains(pickedRange))
                 }
-                .labelsHidden()
             }
         } header: {
             Text("Days off")
@@ -217,5 +225,43 @@ struct PacingForm: View {
         if !settings.schedule.daysOff.contains(range) { settings.schedule.daysOff.append(range) }
         to = from
         toFollowsFrom = true
+    }
+}
+
+/// A date button that opens a calendar and closes it once a day is picked. The compact
+/// DatePicker's calendar stays open until a click outside it, and that click is used up
+/// closing it, so the Add button next to it took two clicks.
+struct DayButton: View {
+    let label: String
+    @Binding var date: Date
+    var earliest: Date?
+    let calendar: Calendar
+    let locale: Locale
+    @State private var open = false
+
+    private func formatted(_ style: Date.FormatStyle.DateStyle) -> String {
+        date.formatted(Date.FormatStyle(date: style, time: .omitted, locale: locale, calendar: calendar, timeZone: calendar.timeZone))
+    }
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            Text(formatted(.abbreviated)).monospacedDigit()
+        }
+        .accessibilityLabel("\(label), \(formatted(.long))")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            Group {
+                if let earliest {
+                    DatePicker(label, selection: $date, in: earliest..., displayedComponents: .date)
+                } else {
+                    DatePicker(label, selection: $date, displayedComponents: .date)
+                }
+            }
+            .datePickerStyle(.graphical)
+            .labelsHidden()
+            .environment(\.calendar, calendar)
+            .environment(\.locale, locale)
+            .padding(8)
+            .onChange(of: date) { open = false }
+        }
     }
 }

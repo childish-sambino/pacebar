@@ -37,6 +37,7 @@ struct PacebarApp: App {
         Settings {
             SettingsView(store: delegate.store)
         }
+        .windowResizability(.contentSize)
     }
 }
 
