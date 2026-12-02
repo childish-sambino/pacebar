@@ -66,7 +66,7 @@ One entry per line: a date as `YYYY-MM-DD`, or a range `YYYY-MM-DD..YYYY-MM-DD` 
 
 Days off only count once a "Pace … by workdays" switch is on.
 
-To have Claude find your holidays and time off and fill the file in, click Ask Claude Code in Settings. It opens Claude Code in Terminal, in the file's folder, with the prompt below. Claude looks through whatever it can reach (your calendar, email, and company docs) and asks you about anything it can't confirm. Copy Prompt copies the same prompt, with your real path filled in, for any other Claude chat. A chat that can't edit files replies with the lines to paste into the file.
+To have Claude find your holidays and time off and fill the file in, click Ask Claude Code in Settings. It opens Claude Code in Terminal, in the file's folder, with the prompt below waiting in the input box. Read it over, then press Enter to send it. Claude looks through whatever it can reach (your calendar, email, and company docs) and asks you about anything it can't confirm. Copy Prompt copies the same prompt, with your real path filled in, for any other Claude chat. A chat that can't edit files replies with the lines to paste into the file.
 
 ```
 Find my company holidays and my time off (PTO, vacation, out-of-office days) from today through the next 12 months, and add them to my Pacebar days-off file at ~/.config/pacebar/days-off.txt. Look in whatever you can reach: my work calendar (all-day holiday and out-of-office events), my email (time-off approvals, holiday schedule announcements), and company docs, wiki, or HR pages. Only add dates you found in a source. If you can't find the company's holiday list or can't confirm a date, ask me instead of guessing.

@@ -194,16 +194,16 @@ private func range(_ first: LocalDate, _ last: LocalDate? = nil) -> DayOffRange 
         #expect(try String(contentsOf: url, encoding: .utf8) == "2027-01-01\n")
     }
 
-    @Test func theClaudeCodeScriptStartsClaudeInTheFolderWithThePromptUnchanged() throws {
+    @Test func theClaudeCodeScriptPrefillsClaudeInTheFolderWithThePromptUnchanged() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pacebar-script-\(UUID().uuidString)")
         let folder = root.appendingPathComponent("it's a folder $HOME", isDirectory: true)
         let bin = root.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        // A stand-in claude that records where it ran and the message it was given.
+        // A stand-in claude that records where it ran and the arguments it was given.
         let fake = bin.appendingPathComponent("claude")
-        try Data("#!/bin/zsh\npwd > \"$OUT.pwd\"\nprintf '%s' \"$1\" > \"$OUT.arg\"\n".utf8).write(to: fake)
+        try Data("#!/bin/zsh\npwd > \"$OUT.pwd\"\nprintf '%s' \"$1\" > \"$OUT.flag\"\nprintf '%s' \"$2\" > \"$OUT.arg\"\n".utf8).write(to: fake)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
         let prompt = DaysOffFile.claudePrompt(path: "~/.config/pacebar/days-off.txt") + "\n$(touch /tmp/nope) `x` \\ \"q\" 'a'"
         let script = root.appendingPathComponent("ask.command")
@@ -218,6 +218,7 @@ private func range(_ first: LocalDate, _ last: LocalDate? = nil) -> DayOffRange 
         #expect(process.terminationStatus == 0)
         let ran = try String(contentsOf: out.appendingPathExtension("pwd"), encoding: .utf8)
         #expect(ran.trimmingCharacters(in: .newlines) == folder.resolvingSymlinksInPath().path || ran.trimmingCharacters(in: .newlines) == folder.path)
+        #expect(try String(contentsOf: out.appendingPathExtension("flag"), encoding: .utf8) == "--prefill")
         #expect(try String(contentsOf: out.appendingPathExtension("arg"), encoding: .utf8) == prompt)
     }
 

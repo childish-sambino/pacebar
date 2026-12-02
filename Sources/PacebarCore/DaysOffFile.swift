@@ -177,7 +177,8 @@ public enum DaysOffFile {
         modified != current.modified || (modified != nil && current.readError != nil)
     }
 
-    /// A script for Terminal that starts Claude Code in `directory` with `prompt` as the first message.
+    /// A script for Terminal that starts Claude Code in `directory` with `prompt` waiting in the input box,
+    /// so the user reviews it and presses Enter to send it.
     /// The quoted heredoc passes the prompt through without any shell expansion.
     public static func claudeCodeScript(prompt: String, directory: String) -> String {
         """
@@ -187,7 +188,7 @@ public enum DaysOffFile {
           echo "Claude Code isn't installed or isn't on your PATH. Install it, then try again."
           exit 1
         fi
-        exec claude "$(cat <<'PACEBAR_PROMPT'
+        exec claude --prefill "$(cat <<'PACEBAR_PROMPT'
         \(prompt)
         PACEBAR_PROMPT
         )"
