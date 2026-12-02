@@ -21,9 +21,57 @@ struct SettingsView: View {
             onCopyPrompt: { prompt in
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(prompt, forType: .string)
-            }
+            },
+            statusLine: statusLineModel(state)
         )
         .onAppear { store.settingsAppeared(now: Date()) }
+    }
+
+    /// The status line section. An account whose only limit is monthly spend gets nothing from it, so the
+    /// section shows there only when the status line is already installed and Remove is the point.
+    private func statusLineModel(_ state: UsageViewState) -> StatusLineSectionModel? {
+        let setup = store.statusLineSetup
+        let installed: Bool = switch setup.install {
+        case .installed, .moved: true
+        default: false
+        }
+        if state.isSpendOnly && !installed { return nil }
+        let target = store.claudeSettingsTarget
+        let linked = target.path != store.claudeSettingsURL.path
+        let feedCovers = state.coveringFeed != nil
+        let presentation = StatusLinePresentation.make(StatusLinePresentation.Input(
+            setup: setup, lastReply: state.feed?.observedAt, now: store.clock,
+            settingsPath: DaysOffFile.displayPath(target),
+            linkedFrom: linked ? DaysOffFile.displayPath(store.claudeSettingsURL.deletingLastPathComponent()) : nil,
+            appPath: Self.appPath(store.statusLineExecutable), command: store.statusLineCommand,
+            hasSpend: feedCovers && state.hasSpendRow, hasModelWeeks: feedCovers && state.rows.contains(where: \.isScopedWeek),
+            error: store.statusLineError, settingsModified: store.claudeSettingsModified, errorOffersCopy: store.statusLineErrorOffersCopy
+        ))
+        return StatusLineSectionModel(presentation: presentation) { action in
+            switch action {
+            case .install, .update: store.installStatusLine()
+            case .remove: store.removeStatusLine()
+            case .openSettings: store.openClaudeSettings()
+            case .copyCommand:
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(StatusLineInstall.settingsEntry(command: store.statusLineCommand), forType: .string)
+            }
+        }
+    }
+
+    /// The app bundle holding the executable, or the executable itself when it isn't in one.
+    static func appPath(_ executable: String) -> String {
+        let path = executable.range(of: ".app/").map { String(executable[..<$0.upperBound].dropLast()) } ?? executable
+        return DaysOffFile.displayPath(URL(fileURLWithPath: path))
+    }
+}
+
+/// The height of the form laid out in full.
+private struct NaturalHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -45,6 +93,8 @@ struct PacingForm: View {
     let onAskClaude: () -> Void
     /// Receives the prompt to put on the pasteboard.
     let onCopyPrompt: (String) -> Void
+    /// The Claude Code status line section, which is last. Nil hides it.
+    let statusLine: StatusLineSectionModel?
 
     @State private var from: Date
     @State private var to: Date
@@ -56,7 +106,8 @@ struct PacingForm: View {
         settings: Binding<PacingSettings>, hasSpendRow: Bool, hasWeeklyRow: Bool, isSpendOnly: Bool = false, today: Date = Date(),
         calendar: Calendar = .current, locale: Locale = .current,
         file: DaysOffFile.Contents = .missing, filePath: String = "~/.config/pacebar/days-off.txt",
-        onOpenFile: @escaping () -> Void = {}, onAskClaude: @escaping () -> Void = {}, onCopyPrompt: @escaping (String) -> Void = { _ in }
+        onOpenFile: @escaping () -> Void = {}, onAskClaude: @escaping () -> Void = {}, onCopyPrompt: @escaping (String) -> Void = { _ in },
+        statusLine: StatusLineSectionModel? = nil
     ) {
         _settings = settings
         self.hasSpendRow = hasSpendRow
@@ -68,6 +119,7 @@ struct PacingForm: View {
         self.onOpenFile = onOpenFile
         self.onAskClaude = onAskClaude
         self.onCopyPrompt = onCopyPrompt
+        self.statusLine = statusLine
         self.calendar = calendar
         self.locale = locale
         let day = calendar.startOfDay(for: today)
@@ -80,28 +132,40 @@ struct PacingForm: View {
         (hasSpendRow && settings.monthlyByWorkTime) || (hasWeeklyRow && settings.weeklyByWorkTime)
     }
 
-    /// The window fits the form until the days-off list gets long, then holds this height and scrolls.
-    /// The tallest fitted form (a spend-only account before its first poll, so both pacing switches and the
-    /// Menu bar section show, hours on, `fitsDaysOff` rows, a three-line file warning, and the copied note)
-    /// measures 780 pt, so the scrolling height is above it and crossing the threshold never shrinks the window.
-    static let fitsDaysOff = 3
+    /// The window fits the form, and holds this height and scrolls once the content is taller. A hidden copy of
+    /// the form at its natural height measures the content, so the window never keeps blank space.
     static let scrollingHeight: CGFloat = 800
 
-    var body: some View {
-        let form = Form {
+    /// The natural height of the form, once measured.
+    @State private var naturalHeight: CGFloat?
+
+    private var form: some View {
+        Form {
             if isSpendOnly { menuBarSection }
             if hasSpendRow || hasWeeklyRow { pacingSection }
             workTimeSection.disabled(!pacingIsOn)
             daysOffSection
+            if let statusLine { StatusLineSection(model: statusLine) }
         }
         .formStyle(.grouped)
         .environment(\.calendar, calendar)
         .environment(\.locale, locale)
-        if daysOffRows.count <= Self.fitsDaysOff {
-            form.frame(width: 460).fixedSize(horizontal: false, vertical: true)
-        } else {
-            form.frame(width: 460, height: Self.scrollingHeight)
+        .frame(width: 460)
+    }
+
+    var body: some View {
+        Group {
+            if let naturalHeight, naturalHeight > Self.scrollingHeight {
+                form.frame(height: Self.scrollingHeight)
+            } else {
+                form.fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .background(alignment: .top) {
+            form.fixedSize(horizontal: false, vertical: true).hidden()
+                .background(GeometryReader { proxy in Color.clear.preference(key: NaturalHeightKey.self, value: proxy.size.height) })
+        }
+        .onPreferenceChange(NaturalHeightKey.self) { naturalHeight = $0 }
     }
 
     // MARK: Pacing

@@ -133,10 +133,16 @@ final class UsageStore {
     private var clockTask: Task<Void, Never>?
     private var wakeObserver: (any NSObjectProtocol)?
     private var backoff = RateLimitBackoff()
+    private var feedTask: Task<Void, Never>?
+    /// The feed file's modification date when it was last read, so an unchanged file isn't read again.
+    private var feedModified: Date?
+    private var lastPollAttempt: Date?
+    private var lastCadence: TimeInterval?
 
     private static let ledgerKey = "alertLedger"
     private static let pacingKey = "pacing"
     private static let settingsSeenKey = "settingsSeen"
+    private static let statusLineSeenKey = "statusLineSeen"
 
     /// What counts as work time. Saved on every change, and the rows are rebuilt from the last response.
     var pacing: PacingSettings {
@@ -153,6 +159,25 @@ final class UsageStore {
     let daysOffURL: URL
     private(set) var daysOffFile: DaysOffFile.Contents
 
+    /// Where Claude Code's status line command saves the usage it was sent.
+    let statusLineFeedURL = StatusLineFeed.url()
+
+    /// Claude Code's user settings file, and what Settings knows about the status line in it. The file is
+    /// checked again when its modification date changes, so fixing invalid JSON clears the warning on its own.
+    let claudeSettingsURL = ClaudeSettings.url()
+    /// The Pacebar the status line command should run.
+    let statusLineExecutable = StatusLineInstall.executablePath(for: Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+    private(set) var statusLineSetup = StatusLineSetup.missing
+    /// The command Install or Update writes, which Copy Command copies.
+    private(set) var statusLineCommand = ""
+    private(set) var statusLineError: String?
+    private(set) var statusLineErrorOffersCopy = false
+    /// The settings file's modification date when it was last inspected. A status line reading newer than this came
+    /// from a command Settings can't see.
+    private(set) var claudeSettingsModified: Date?
+    /// Whether Settings has been opened since the status line section was added, which retires the popover's link to it.
+    private(set) var statusLineSeen: Bool
+
     init() {
         notifier = Bundle.main.bundleIdentifier != nil ? Notifier(logger: logger) : nil
         ledger = UserDefaults.standard.data(forKey: Self.ledgerKey)
@@ -160,11 +185,59 @@ final class UsageStore {
         let saved = PacingSettings.decode(UserDefaults.standard.data(forKey: Self.pacingKey))
         pacing = saved
         settingsSeen = UserDefaults.standard.bool(forKey: Self.settingsSeenKey)
+        statusLineSeen = UserDefaults.standard.bool(forKey: Self.statusLineSeenKey)
         let url = DaysOffFile.url()
         let file = DaysOffFile.load(at: url)
         daysOffURL = url
         daysOffFile = file
         state = UsageViewState.initial.repaced(saved, timeZone: .autoupdatingCurrent, fileDaysOff: file.ranges)
+        refreshStatusLineSetup()
+    }
+
+    /// The settings file the edit lands in: the target when the file is a symlink.
+    var claudeSettingsTarget: URL { claudeSettingsURL.resolvingSymlinksInPath() }
+
+    func refreshStatusLineSetup() {
+        claudeSettingsModified = DaysOffFile.modificationDate(at: claudeSettingsURL)
+        let data = try? Data(contentsOf: claudeSettingsTarget)
+        statusLineSetup = StatusLineInstall.inspect(data, executable: statusLineExecutable)
+        statusLineCommand = StatusLineInstall.commandToInstall(settings: data, executable: statusLineExecutable)
+    }
+
+    /// Re-inspects settings.json when it appeared, vanished, or was edited.
+    func checkClaudeSettings() {
+        guard DaysOffFile.modificationDate(at: claudeSettingsURL) != claudeSettingsModified else { return }
+        refreshStatusLineSetup()
+    }
+
+    func installStatusLine() { performStatusLine(.install) }
+
+    func removeStatusLine() { performStatusLine(.remove) }
+
+    private func performStatusLine(_ action: StatusLineInstall.Action) {
+        statusLineError = nil
+        statusLineErrorOffersCopy = false
+        let backups = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/\(StatusLineFeed.folderName)/settings-backups", isDirectory: true)
+        let result = StatusLineInstall.perform(
+            action, settingsURL: claudeSettingsURL, backupsFolder: backups, executable: statusLineExecutable, now: Date()
+        )
+        if case .failure(let failure) = result {
+            statusLineError = failure.message(path: DaysOffFile.displayPath(claudeSettingsTarget))
+            statusLineErrorOffersCopy = failure == .unsafeEdit
+            logger.error("status line \(String(describing: action), privacy: .public) failed: \(String(describing: failure), privacy: .public)")
+        }
+        refreshStatusLineSetup()
+    }
+
+    func openClaudeSettings() {
+        NSWorkspace.shared.open(claudeSettingsTarget)
+    }
+
+    /// Whether the popover offers the status line while the numbers are rate-limited or stale.
+    var suggestsStatusLine: Bool {
+        if case .notInstalled = statusLineSetup.install { return !statusLineSeen }
+        return false
     }
 
     /// Re-reads the days-off file when it appeared, vanished, was edited, or couldn't be read last time, and re-paces the rows.
@@ -214,6 +287,13 @@ final class UsageStore {
     /// Only the saved list is pruned; the file is left alone.
     func settingsAppeared(now: Date) {
         checkDaysOffFile()
+        refreshStatusLineSetup()
+        statusLineError = nil
+        statusLineErrorOffersCopy = false
+        if !statusLineSeen {
+            statusLineSeen = true
+            UserDefaults.standard.set(true, forKey: Self.statusLineSeenKey)
+        }
         if !settingsSeen {
             settingsSeen = true
             UserDefaults.standard.set(true, forKey: Self.settingsSeenKey)
@@ -229,10 +309,21 @@ final class UsageStore {
         Task { await notifier?.requestAuthorization() }
         pollTask = Task {
             while !Task.isCancelled {
-                await refresh()
+                // The loop ticks and the cadence decides: a fresh reading from Claude Code's status line slows the polling.
+                if Polling.isDue(now: Date(), lastAttempt: lastPollAttempt, feedObservedAt: state.pollingFeedObservedAt) {
+                    await refresh()
+                }
+                logCadenceChange()
                 // The suspending clock stops during sleep, so the wake observer's delay decides the first poll after a wake.
                 let sleep = Polling.sleepInterval(now: Date(), nextCheck: backoff.nextCheck)
                 try? await Task.sleep(for: .seconds(sleep), clock: .suspending)
+            }
+        }
+        feedTask = Task {
+            while !Task.isCancelled {
+                await checkStatusLineFeed()
+                checkClaudeSettings()
+                try? await Task.sleep(for: .seconds(Polling.feedCheckInterval), tolerance: .seconds(1), clock: .continuous)
             }
         }
         clockTask = Task {
@@ -252,11 +343,33 @@ final class UsageStore {
         }
     }
 
+    private func logCadenceChange() {
+        let cadence = Polling.cadence(now: Date(), feedObservedAt: state.pollingFeedObservedAt)
+        guard cadence != lastCadence else { return }
+        lastCadence = cadence
+        logger.info("\(cadence == Polling.feedInterval ? "polling every 10 min while Claude Code's status line is sending usage" : "polling every minute", privacy: .public)")
+    }
+
+    /// Reads the feed file when it changed, lays the reading over the rows, and checks alerts. A reading
+    /// that is already stale (the app just started, say) shows but doesn't alert.
+    func checkStatusLineFeed() async {
+        let modified = StatusLineFeed.modificationDate(at: statusLineFeedURL)
+        guard modified != feedModified else { return }
+        feedModified = modified
+        guard let reading = StatusLineFeed.load(at: statusLineFeedURL) else { return }
+        let next = state.applyingFeed(reading)
+        guard next != state else { return }
+        state = next
+        clock = Date()
+        if Polling.feedIsFresh(observedAt: reading.observedAt, now: clock) { await evaluateAlerts(now: clock) }
+    }
+
     /// `.explicit` is the Refresh button; it is the only trigger that may read the Keychain again after a denial.
     /// Automatic triggers also wait out a rate-limit backoff.
     func refresh(_ trigger: ReadTrigger = .automatic) async {
         guard backoff.allows(trigger, now: Date()) else { return }
         guard !state.isFetching else { return }
+        lastPollAttempt = Date()
         state.isFetching = true
         var result = await client.fetch(trigger)
         if case .failure(let problem) = result, problem.isNetwork {
@@ -279,21 +392,26 @@ final class UsageStore {
         clock = now
         switch result {
         case .success:
-            let allowed = await notifier?.isAuthorized() ?? false
-            let alerts = ledger.evaluate(state.rows, now: now, notificationsAllowed: allowed)
-            if let data = try? JSONEncoder().encode(ledger) {
-                UserDefaults.standard.set(data, forKey: Self.ledgerKey)
-            }
-            for alert in alerts {
-                await notifier?.post(alert, now: now)
-            }
+            await evaluateAlerts(now: now)
         case .failure(let problem):
             logger.error("poll failed: \(String(describing: problem), privacy: .public)")
         }
     }
 
+    private func evaluateAlerts(now: Date) async {
+        let allowed = await notifier?.isAuthorized() ?? false
+        let before = ledger
+        let alerts = ledger.evaluate(state.rows, now: now, notificationsAllowed: allowed)
+        if ledger != before, let data = try? JSONEncoder().encode(ledger) {
+            UserDefaults.standard.set(data, forKey: Self.ledgerKey)
+        }
+        for alert in alerts {
+            await notifier?.post(alert, now: now)
+        }
+    }
+
     func refreshIfOlder(than seconds: TimeInterval) {
-        if let fetchedAt = state.fetchedAt, Date().timeIntervalSince(fetchedAt) <= seconds { return }
+        if let dataAt = state.dataAt, Date().timeIntervalSince(dataAt) <= seconds { return }
         Task { await refresh() }
     }
 }

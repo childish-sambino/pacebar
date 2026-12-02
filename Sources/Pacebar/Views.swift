@@ -17,6 +17,8 @@ enum Palette {
     static let track = Color(nsColor: .quaternaryLabelColor)
     /// The pace notch. The only accent on screen.
     static let pace = Color(nsColor: .controlAccentColor)
+    /// The dot that says Claude Code's status line is sending usage.
+    static let receiving = Color(nsColor: .systemGreen)
     /// Fills, symbols, and the pill. Never text.
     static let warning = Color(nsColor: .systemOrange)
     static let critical = Color(nsColor: .systemRed)
@@ -135,25 +137,30 @@ struct PopoverView: View {
     var backdrop = Color(nsColor: .windowBackgroundColor)
     /// Offer the switch to workday pacing under a calendar-paced spend row, until Settings has been opened.
     var showsWorkdayHint = false
+    /// Offer Claude Code's status line in Settings, while it isn't installed and the numbers are rate-limited or stale.
+    var showsStatusLineHint = false
     let onRefresh: () -> Void
     let onSettings: () -> Void
     let onQuit: () -> Void
 
     private var isStale: Bool { state.freshness(now: now) == .stale }
 
+    /// A link-styled button that opens Settings.
     @ViewBuilder
-    private var workdayHint: some View {
+    private func settingsLink(_ title: String) -> some View {
         if liveControls {
-            Button("Pace by workdays in Settings…", action: onSettings)
+            Button(title, action: onSettings)
                 .buttonStyle(.link).font(.callout)
         } else {
             // ImageRenderer can't draw the link style, so snapshots get its look: accent-colored text.
             Button(action: onSettings) {
-                Text("Pace by workdays in Settings…").font(.callout).foregroundStyle(Palette.pace)
+                Text(title).font(.callout).foregroundStyle(Palette.pace)
             }
             .buttonStyle(.plain)
         }
     }
+
+    private var workdayHint: some View { settingsLink("Pace by workdays in Settings\u{2026}") }
 
     private func showsHint(for row: UsageRow) -> Bool {
         state.isSpendOnly && showsWorkdayHint && !isStale && row.spendPacing?.usesWorkTime == false && row.spendPace(now: now) != nil
@@ -161,8 +168,13 @@ struct PopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let problem = state.problem { banner(problem) }
-            content
+            if let problem = state.visibleProblem(now: now) { banner(problem) }
+            VStack(alignment: .leading, spacing: 8) {
+                content
+                if showsStatusLineHint, state.suggestsStatusLine(now: now) {
+                    settingsLink("Keep usage current in Settings\u{2026}")
+                }
+            }
             Divider()
             footer
         }
@@ -192,7 +204,7 @@ struct PopoverView: View {
                     }
                 }
             }
-        } else if state.fetchedAt != nil {
+        } else if state.dataAt != nil {
             Text("No usage limits reported for this account.").font(.callout).foregroundStyle(Palette.quiet)
         } else if let waiting = state.rateLimitedNoDataText(now: now, timeZone: timeZone, locale: locale) {
             Text(waiting).font(.callout).foregroundStyle(Palette.quiet)
@@ -326,9 +338,10 @@ struct RowView: View {
 
     var body: some View {
         let reset = row.hasReset(now: now)
-        // Stale numbers carry no pace: the clock has moved on from what they measured.
+        // Stale numbers carry no pace tint: the clock has moved on from what they measured.
         let level = isStale ? (reset ? .normal : row.level) : row.displayLevel(now: now)
-        let pace = isStale || reset ? nil : row.pace(now: now)
+        // The notch is a clock reading, so it stays on stale numbers; the tint and projection need fresh ones.
+        let notch = reset ? nil : row.pace(now: now)?.elapsedFraction
         let quietPercent = isStale || reset
         let spend = row.spendPace(now: now)
         VStack(alignment: .leading, spacing: 4) {
@@ -344,7 +357,7 @@ struct RowView: View {
                 fraction: row.percent / 100,
                 color: reset ? Palette.quiet : Palette.color(for: level),
                 fillOpacity: isStale ? 0.4 : 1,
-                notch: pace?.elapsedFraction,
+                notch: notch,
                 gapColor: backdrop
             )
             if let spend, !reset {
@@ -438,7 +451,7 @@ struct MenuContent: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             PopoverView(
                 state: store.state, now: context.date, timeZone: .current, locale: .current,
-                showsWorkdayHint: !store.settingsSeen,
+                showsWorkdayHint: !store.settingsSeen, showsStatusLineHint: store.suggestsStatusLine,
                 onRefresh: { Task { await store.refresh(.explicit) } },
                 onSettings: {
                     dismiss()

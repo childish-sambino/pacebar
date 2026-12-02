@@ -7,6 +7,10 @@ public enum Polling {
     public static let wakeDelay: TimeInterval = 5
     /// One quick retry after a network failure, before waiting out the full interval.
     public static let networkRetry: TimeInterval = 10
+    /// How often the usage service is polled while Claude Code's status line supplies the session and weekly numbers.
+    public static let feedInterval: TimeInterval = 600
+    /// How often the app looks at the status line feed's file.
+    public static let feedCheckInterval: TimeInterval = 5
 
     /// How long the poll loop sleeps before it asks again. The loop wakes at least every
     /// `interval` and lets the backoff gate decide, so a backoff cleared in the meantime
@@ -15,6 +19,23 @@ public enum Polling {
     public static func sleepInterval(now: Date, nextCheck: Date?) -> TimeInterval {
         guard let wait = nextCheck?.timeIntervalSince(now), wait > 0, wait < interval else { return interval }
         return max(1, wait)
+    }
+
+    /// A reading from the status line is fresh for as long as numbers fetched at that moment would be.
+    public static func feedIsFresh(observedAt: Date?, now: Date) -> Bool {
+        observedAt.map { now.timeIntervalSince($0) <= staleAfter } ?? false
+    }
+
+    /// The spacing between usage requests: slow while a fresh reading covers the rows, otherwise the usual minute.
+    public static func cadence(now: Date, feedObservedAt: Date?) -> TimeInterval {
+        feedIsFresh(observedAt: feedObservedAt, now: now) ? feedInterval : interval
+    }
+
+    /// Whether the poll loop's tick should ask for usage. The loop wakes every tick, so a cadence change takes
+    /// effect within a minute, and the second of slack keeps a tick that lands just early from waiting a whole one.
+    public static func isDue(now: Date, lastAttempt: Date?, feedObservedAt: Date?) -> Bool {
+        guard let lastAttempt else { return true }
+        return now.timeIntervalSince(lastAttempt) >= cadence(now: now, feedObservedAt: feedObservedAt) - 1
     }
 }
 
@@ -26,6 +47,15 @@ public enum FetchProblem: Error, Equatable, Sendable {
         switch self {
         case .offline, .network: true
         default: false
+        }
+    }
+
+    /// Problems that a fresh status line feed makes moot: the feed still supplies numbers, and these clear
+    /// on their own. Sign-in and Keychain problems stay visible, because they never do.
+    public var hidesWhileFeedIsFresh: Bool {
+        switch self {
+        case .rateLimited: true
+        default: isNetwork
         }
     }
 
@@ -142,6 +172,8 @@ public struct UsageViewState: Equatable, Sendable {
     public var paceTimeZone: TimeZone = .current
     /// The last good response, kept so a settings change can rebuild the rows.
     public var response: UsageResponse?
+    /// The newest reading Claude Code's status line saved, laid over `response` where it is newer.
+    public var feed: StatusLineReading?
     public var locale: Locale = .current
 
     public init(rows: [UsageRow] = [], fetchedAt: Date? = nil, problem: FetchProblem? = nil, isFetching: Bool = false, nextCheck: Date? = nil) {
@@ -162,11 +194,8 @@ public struct UsageViewState: Equatable, Sendable {
         case .success(let response):
             next.response = response
             next.locale = locale
-            next.rows = pacing.apply(
-                to: UsageRows.make(from: response, locale: locale), timeZone: paceTimeZone, locale: locale, fetchedAt: now,
-                fileDaysOff: fileDaysOff
-            )
             next.fetchedAt = now
+            next.rows = next.builtRows(fallback: now)
             next.problem = nil
         case .failure(.rateLimited):
             // The service answered, so there's nothing to fix; the footer says when polling resumes.
@@ -184,13 +213,58 @@ public struct UsageViewState: Equatable, Sendable {
         next.pacing = pacing
         next.paceTimeZone = timeZone
         if let fileDaysOff { next.fileDaysOff = fileDaysOff }
-        if let response {
-            next.rows = pacing.apply(
-                to: UsageRows.make(from: response, locale: locale), timeZone: timeZone, locale: locale, fetchedAt: fetchedAt ?? Date(),
-                fileDaysOff: next.fileDaysOff
-            )
-        }
+        if response != nil || feed != nil { next.rows = next.builtRows(fallback: Date()) }
         return next
+    }
+
+    /// The rows for the last response with the feed laid over it, paced by the current settings.
+    private func builtRows(fallback: Date) -> [UsageRow] {
+        guard let merged = StatusLineMerge.merged(api: response, apiAt: fetchedAt, reading: feed) else { return [] }
+        return pacing.apply(
+            to: UsageRows.make(from: merged, locale: locale), timeZone: paceTimeZone, locale: locale, fetchedAt: dataAt ?? fallback,
+            fileDaysOff: fileDaysOff
+        )
+    }
+
+    /// The same state with a newer reading from the status line. An older or identical one changes nothing.
+    public func applyingFeed(_ reading: StatusLineReading) -> UsageViewState {
+        if reading == feed { return self }
+        if let feed, reading.observedAt < feed.observedAt { return self }
+        var next = self
+        next.feed = reading
+        next.rows = next.builtRows(fallback: Date())
+        return next
+    }
+
+    /// The feed, when it has numbers for rows the response has (or the response is missing). A feed that covers
+    /// nothing, such as a 5-hour window on an account whose only limit is monthly spend, says nothing about
+    /// how current the rows are.
+    public var coveringFeed: StatusLineReading? {
+        StatusLineMerge.covers(api: response, reading: feed) ? feed : nil
+    }
+
+    /// When the numbers on screen were last current: the later of the last poll and the covering feed's reading.
+    public var dataAt: Date? {
+        [fetchedAt, coveringFeed?.observedAt].compactMap { $0 }.max()
+    }
+
+    /// The reading time that slows the usage polling, or nil for the usual cadence. A problem the fresh feed doesn't
+    /// hide (sign-in, Keychain, HTTP errors) stays on screen and says it is retrying every minute, so it keeps the minute cadence.
+    public var pollingFeedObservedAt: Date? {
+        if let problem, !problem.hidesWhileFeedIsFresh { return nil }
+        return coveringFeed?.observedAt
+    }
+
+    /// Whether a covering reading is fresh. The usage service is then polled slowly, and its transient failures
+    /// don't matter.
+    public func feedIsLive(now: Date) -> Bool {
+        Polling.feedIsFresh(observedAt: coveringFeed?.observedAt, now: now)
+    }
+
+    /// The problem to show as a banner. A fresh feed hides the ones that clear on their own.
+    public func visibleProblem(now: Date) -> FetchProblem? {
+        guard let problem else { return nil }
+        return feedIsLive(now: now) && problem.hidesWhileFeedIsFresh ? nil : problem
     }
 
     /// An account whose only limit is a monthly spend cap.
@@ -201,8 +275,8 @@ public struct UsageViewState: Equatable, Sendable {
     /// Stale means the numbers are older than `Polling.staleAfter`. A recorded
     /// problem alone doesn't make them stale: one failed poll shouldn't gray out a warning.
     public func freshness(now: Date) -> Freshness {
-        if rows.isEmpty && fetchedAt == nil { return problem == nil ? .loading : .failed }
-        if let fetchedAt, now.timeIntervalSince(fetchedAt) > Polling.staleAfter { return .stale }
+        if rows.isEmpty && dataAt == nil { return problem == nil ? .loading : .failed }
+        if let dataAt, now.timeIntervalSince(dataAt) > Polling.staleAfter { return .stale }
         return .fresh
     }
 
@@ -227,7 +301,7 @@ public struct UsageViewState: Equatable, Sendable {
 
         var segments: [String]
         var levels: [Level]
-        if rows.isEmpty && fetchedAt == nil {
+        if rows.isEmpty && dataAt == nil {
             segments = freshness == .loading ? ["…"] : ["–"]
             levels = [.normal]
         } else if labelRows.isEmpty {
@@ -277,23 +351,36 @@ public struct UsageViewState: Equatable, Sendable {
 
     /// The popover body when the very first poll was rate-limited: no data yet, and a retry pending.
     public func rateLimitedNoDataText(now: Date, timeZone: TimeZone = .current, locale: Locale = .current) -> String? {
-        guard rows.isEmpty, fetchedAt == nil, problem == nil, !isFetching, let nextCheck, nextCheck > now else { return nil }
+        guard rows.isEmpty, dataAt == nil, problem == nil, !isFetching, let nextCheck, nextCheck > now else { return nil }
         return "Rate-limited. Retrying at \(ResetText.clock(nextCheck, now: now, timeZone: timeZone, locale: locale))."
     }
 
     public func updatedText(now: Date, timeZone: TimeZone = .current, locale: Locale = .current) -> String {
         // With no data yet the body already says "Loading usage…".
-        if isFetching { return fetchedAt == nil && rows.isEmpty ? "" : "Checking…" }
-        let next = nextCheck.flatMap { $0 > now ? ResetText.clock($0, now: now, timeZone: timeZone, locale: locale) : nil }
+        if isFetching { return dataAt == nil && rows.isEmpty ? "" : "Checking…" }
+        // A 429 on the slow poll means nothing while the feed keeps the numbers current.
+        let live = feedIsLive(now: now)
+        let next = live ? nil : nextCheck.flatMap { $0 > now ? ResetText.clock($0, now: now, timeZone: timeZone, locale: locale) : nil }
         // With no data the popover body already says when the retry is.
-        guard let fetchedAt else { return next != nil ? "" : "Not updated yet" }
+        guard let dataAt else { return next != nil ? "" : "Not updated yet" }
         if freshness(now: now) == .stale {
-            let asOf = "As of \(ResetText.clock(fetchedAt, now: now, timeZone: timeZone, locale: locale))"
+            let asOf = "As of \(ResetText.clock(dataAt, now: now, timeZone: timeZone, locale: locale))"
             return next.map { "\(asOf) · retry \($0)" } ?? asOf
         }
         if let next { return "Rate-limited · retry \(next)" }
-        let age = now.timeIntervalSince(fetchedAt)
-        return age < 60 ? "Updated just now" : "Updated \(Int(age / 60)) min ago"
+        let age = now.timeIntervalSince(dataAt)
+        let ago = age < 60 ? "just now" : "\(Int(age / 60)) min ago"
+        // The footer says where the numbers came from when Claude Code's reply is the newest of them.
+        if let feed = coveringFeed, feed.observedAt >= (fetchedAt ?? .distantPast) { return "From Claude Code \(ago)" }
+        return "Updated \(ago)"
+    }
+
+    /// Whether the numbers are rate-limited or stale on an account with 5-hour or weekly rows, which is when
+    /// Claude Code's status line would help.
+    public func suggestsStatusLine(now: Date) -> Bool {
+        guard !feedIsLive(now: now) else { return false }
+        guard rows.contains(where: { $0.role == .session || $0.role == .weekly }) else { return false }
+        return freshness(now: now) == .stale || nextCheck.map { $0 > now } == true
     }
 }
 

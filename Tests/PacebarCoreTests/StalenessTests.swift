@@ -122,6 +122,7 @@ private func liveState(at date: Date) -> UsageViewState {
         .spendEarlyInMonth: Expected(segments: ["$200"], level: .warning, dimmed: false),
         .spendWeekend: Expected(segments: ["$780"], level: .normal, dimmed: false),
         .staleRateLimited: Expected(segments: ["40%", "49%"], level: .normal, dimmed: true),
+        .statusLineFeed: Expected(segments: ["52%", "50%"], level: .normal, dimmed: false),
     ]
 
     @Test(arguments: Fixtures.Scenario.allCases)

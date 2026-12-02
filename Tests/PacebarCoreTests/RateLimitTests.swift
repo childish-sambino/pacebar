@@ -92,6 +92,26 @@ private let chicago = TimeZone(identifier: "America/Chicago")!
         #expect(requests >= 50)
     }
 
+    /// Claude Code replies every 20 s for half an hour and then goes quiet. The poll loop ticks every 60 s and
+    /// asks the cadence whether a request is due.
+    @Test func theUsageServiceIsPolledEveryTenMinutesWhileRepliesKeepComing() {
+        var lastAttempt: Date?
+        var clock = now
+        var requests: [Int] = []
+        while clock < now.addingTimeInterval(2400) {
+            let elapsed = clock.timeIntervalSince(now)
+            // The newest reply so far: one every 20 s, none after 1800 s.
+            let observedAt = now.addingTimeInterval(min(elapsed, 1800) - min(elapsed, 1800).truncatingRemainder(dividingBy: 20))
+            if Polling.isDue(now: clock, lastAttempt: lastAttempt, feedObservedAt: observedAt) {
+                lastAttempt = clock
+                requests.append(Int(elapsed))
+            }
+            clock = clock.addingTimeInterval(Polling.sleepInterval(now: clock, nextCheck: nil))
+        }
+        // The last reply at 1800 s stays fresh through 1980 s, so the minute cadence returns at the tick after.
+        #expect(requests == [0, 600, 1200, 1800] + Array(stride(from: 2040, to: 2400, by: 60)))
+    }
+
     @Test func theLoopSleepsOneTickAtMostAndLandsOnTheNextCheck() {
         #expect(Polling.sleepInterval(now: now, nextCheck: nil) == 60)
         #expect(Polling.sleepInterval(now: now, nextCheck: now.addingTimeInterval(30)) == 30)

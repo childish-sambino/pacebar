@@ -30,7 +30,7 @@ struct SnapshotScene: View {
 
             PopoverView(
                 state: state, now: scenario.now, timeZone: snapshotTimeZone, locale: snapshotLocale,
-                liveControls: false, backdrop: Palette.popover(scheme), showsWorkdayHint: true,
+                liveControls: false, backdrop: Palette.popover(scheme), showsWorkdayHint: true, showsStatusLineHint: true,
                 onRefresh: {}, onSettings: {}, onQuit: {}
             )
             .background(Palette.popover(scheme))
@@ -144,12 +144,31 @@ struct SettingsSample: View {
     let hasWeeklyRow: Bool
     var isSpendOnly = false
     var file = DaysOffFile.Contents.missing
+    /// The status line section's input. A spend-only account has no section unless the status line is installed.
+    var statusLine: StatusLinePresentation.Input?
 
     var body: some View {
-        // The path is fixed so a snapshot never shows the machine's home directory.
+        // The paths are fixed so a snapshot never shows the machine's home directory.
         PacingForm(
             settings: $settings, hasSpendRow: hasSpendRow, hasWeeklyRow: hasWeeklyRow, isSpendOnly: isSpendOnly, today: Fixtures.paceNow,
-            calendar: snapshotCalendar, locale: snapshotLocale, file: file, filePath: "~/.config/pacebar/days-off.txt"
+            calendar: snapshotCalendar, locale: snapshotLocale, file: file, filePath: "~/.config/pacebar/days-off.txt",
+            statusLine: statusLine.map { StatusLineSectionModel(presentation: StatusLinePresentation.make($0), onAction: { _ in }) }
+        )
+    }
+
+    /// A status line section input at the fixed snapshot time, for a settings file in the usual place.
+    static func statusLineInput(
+        _ install: StatusLineSetup.Install, hooksDisabled: Bool = false, lastReplyAgo: TimeInterval? = nil, linked: Bool = false,
+        error: String? = nil, offersCopy: Bool = false
+    ) -> StatusLinePresentation.Input {
+        let executable = "/Applications/Pacebar.app/Contents/MacOS/Pacebar"
+        return StatusLinePresentation.Input(
+            setup: StatusLineSetup(install: install, hooksDisabled: hooksDisabled),
+            lastReply: lastReplyAgo.map { Fixtures.paceNow.addingTimeInterval(-$0) }, now: Fixtures.paceNow,
+            timeZone: snapshotTimeZone, locale: snapshotLocale,
+            settingsPath: linked ? "~/dotfiles/claude/settings.json" : "~/.claude/settings.json", linkedFrom: linked ? "~/.claude" : nil,
+            appPath: "/Applications/Pacebar.app", command: StatusLineCommand.make(executable: executable, chaining: nil),
+            hasSpend: false, hasModelWeeks: false, error: error, errorOffersCopy: offersCopy
         )
     }
 }
@@ -230,11 +249,26 @@ enum Snapshot {
         // A Pro account has only weekly limits to pace; a spend-only seat has only the monthly row.
         var proSettings = PacingSettings.default
         proSettings.weeklyByWorkTime = true
+        let other = SettingsSample.statusLineInput(.notInstalled(otherCommand: "~/.claude/statusline.sh"))
+        let installed = StatusLineSetup.Install.installed(chained: true)
         let samples: [(String, SettingsSample)] = [
-            ("settings-pro", SettingsSample(settings: proSettings, hasSpendRow: false, hasWeeklyRow: true)),
+            ("settings-pro", SettingsSample(settings: proSettings, hasSpendRow: false, hasWeeklyRow: true, statusLine: other)),
             ("settings-spend-only-defaults", SettingsSample(settings: .default, hasSpendRow: true, hasWeeklyRow: false, isSpendOnly: true)),
             ("settings-spend-only-opted-in", SettingsSample(settings: Fixtures.sampleSettings, hasSpendRow: true, hasWeeklyRow: false, isSpendOnly: true)),
             ("settings-days-off-file", SettingsSample(settings: Fixtures.sampleSettings, hasSpendRow: true, hasWeeklyRow: false, isSpendOnly: true, file: Fixtures.sampleDaysOffFile)),
+            ("settings-status-line-receiving", SettingsSample(settings: proSettings, hasSpendRow: false, hasWeeklyRow: true, statusLine: SettingsSample.statusLineInput(installed, lastReplyAgo: 40))),
+            ("settings-status-line-moved", SettingsSample(settings: proSettings, hasSpendRow: false, hasWeeklyRow: true, statusLine: SettingsSample.statusLineInput(.moved, lastReplyAgo: 3600))),
+            ("settings-status-line-invalid", SettingsSample(settings: proSettings, hasSpendRow: false, hasWeeklyRow: true, statusLine: SettingsSample.statusLineInput(.invalidSettings(location: "line 12, column 3")))),
+            ("settings-status-line-linked", SettingsSample(
+                settings: proSettings, hasSpendRow: false, hasWeeklyRow: true,
+                statusLine: SettingsSample.statusLineInput(.notInstalled(otherCommand: nil), linked: true)
+            )),
+            ("settings-status-line-failed", SettingsSample(
+                settings: proSettings, hasSpendRow: false, hasWeeklyRow: true,
+                statusLine: SettingsSample.statusLineInput(
+                    .notInstalled(otherCommand: nil), error: StatusLineInstall.Failure.unsafeEdit.message(path: "~/.claude/settings.json"), offersCopy: true
+                )
+            )),
         ]
         for (scheme, name) in [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")] {
             for (file, sample) in samples {

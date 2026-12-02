@@ -10,13 +10,13 @@ A macOS menu bar app that shows how much of your Claude Code 5-hour, weekly, and
 
 The menu bar label reads `42% · 18%`, for the 5-hour limit and the hottest weekly limit: the all-models week or any model-scoped week, whichever is higher. An amber pill sits behind a number at 80% and a red pill at 95%. The pill turns into an outline when the numbers are stale. An account with only a monthly spend limit shows dollars used (`$271`) instead.
 
-The popover has a bar for each limit, including model-scoped weeks such as "Weekly (Sonnet)". Each bar has a pace notch at the share of the window that has passed, and a note on when the current burn would hit the limit.
+The popover has a bar for each limit, including model-scoped weeks such as "Weekly (Sonnet)". Each bar has a pace notch at the share of the window that has passed, and a note on when the current burn would hit the limit. Stale bars keep their notch, which only depends on the clock, but the ahead-of-pace warning and the projection wait for fresh numbers.
 
 On an account whose only limit is a monthly spend, the row shows dollars, the days left, and how the spend sits against an even daily share of the limit: "$37 left today · on pace", "$246 under pace", or "⚠ $114 over pace" with when spending would get back on pace if you pause. The period comes from the API, or is the UTC month when the API sends no reset time. On pace means within 15% of the expected amount, or one day's share if that is more. The menu bar tooltip and VoiceOver carry the same sentence. Pro and Max accounts, including ones with usage credits, keep the plain percent bars.
 
 Notifications fire at 80% and 95%. One more fires per window when the current burn would hit the limit within an hour. That one is skipped in the first 10% of a window, and right after an 80% or 95% alert for the same row. A monthly spend row paced in dollars gets an over-pace alert instead when spend goes past the band. It comes back once spend is inside the band again, and fires at most once per day. Its 80% and 95% alerts add whether you're on pace.
 
-Pacebar polls every minute, and again when the popover opens if the numbers are more than a minute old. The Refresh button always fetches. If the endpoint answers 429, polling pauses until the later of its `Retry-After` (at most an hour) and a backoff of 2 minutes that doubles for each consecutive 429, up to 15 minutes. The backoff steps down only after a streak of successes. The footer says "Rate-limited · retry 6:12 PM". A failed network poll gets one retry after 10 seconds before a banner shows. A wake from sleep refreshes after 5 seconds. A second copy exits at launch.
+Pacebar polls every minute, or every 10 minutes while Claude Code's status line is supplying the 5-hour and weekly numbers (see below), and again when the popover opens if the numbers are more than a minute old. The Refresh button always fetches. If the endpoint answers 429, polling pauses until the later of its `Retry-After` (at most an hour) and a backoff of 2 minutes that doubles for each consecutive 429, up to 15 minutes. The backoff steps down only after a streak of successes. The footer says "Rate-limited · retry 6:12 PM". A failed network poll gets one retry after 10 seconds before a banner shows. A wake from sleep refreshes after 5 seconds. A second copy exits at launch.
 
 ## Settings
 
@@ -25,6 +25,25 @@ Open Settings from the gear in the popover or with ⌘,. Spend-only accounts pac
 Work time counts whole days on the weekdays your region treats as working days, with no hours. Check other weekdays in or out, or turn on "Only count work hours" to set a start and end time. A day off counts as zero work time. Days off are an in-app list of local dates, plus any you keep in a file (see below), and a range drops off the in-app list once it is behind every pacing period. Nothing reads your calendar.
 
 On a spend-only account the menu bar label shows dollars spent by default. The "Menu bar" section in Settings, which appears only on that kind of account, can switch it to the pace instead: "$185 under", "On pace", or "$114 over"; the signed gap, such as "−$185" ("+" is over); what is left to spend today ("$37 left", or "Off hours" when no work time is left); or the percent used followed by the pace. Over pace puts an amber pill on the label in every style, and the 80% and 95% pills still show. The tooltip keeps the full sentence.
+
+### Claude Code status line
+
+Claude Code can hand Pacebar your 5-hour and weekly usage after each reply, so the menu bar stays current without waiting on the usage service, which rate-limits often. The status line settings are at the bottom of Settings. Pro, Max, and Ultra plans send these numbers. API keys and some Team and Enterprise seats don't, and an account whose only limit is monthly spend gets nothing from it, so Settings hides the section there unless it's already installed. While the link from Claude Code is fresh, the popover footer reads "From Claude Code just now", and rate-limit and network banners are hidden. Sign-in and Keychain problems still show.
+
+Install adds Pacebar as Claude Code's `statusLine` command in `settings.json` (in `$CLAUDE_CONFIG_DIR`, or `~/.claude`), backing the file up to `~/Library/Application Support/io.github.childish-sambino.pacebar/settings-backups/` first (the 10 newest are kept). Only the `statusLine` member changes: key order, indentation, and every other byte stay as they were, and a symlinked file stays a symlink with its target updated. Settings shows the file it will edit, and the Install button's tooltip shows the exact command. A file that isn't strict JSON (comments and trailing commas included) is left alone, and Settings shows the line and column and checks again when you save it.
+
+If you already have a status line, Install keeps it. The command becomes a wrapper that passes Claude Code's input to Pacebar (output discarded) and then to your command, which still prints what it printed before, with its exit code. It runs your command even if Pacebar is gone. Remove puts your original command back, and removing a standalone install deletes the `statusLine` member. Uninstalling Pacebar without Remove leaves a chained status line working and a standalone one blank. If Pacebar moves (a Homebrew upgrade that changes its path, say), Settings offers Update. `CLAUDE_CONFIG_DIR` reaches Pacebar only when it is set for apps with `launchctl setenv CLAUDE_CONFIG_DIR /path`, like `XDG_CONFIG_HOME` below.
+
+To set it up by hand, add this to `settings.json`:
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "'/opt/homebrew/opt/pacebar/Pacebar.app/Contents/MacOS/Pacebar' --statusline"
+}
+```
+
+For a source install the path is `~/Applications/Pacebar.app/Contents/MacOS/Pacebar` with the home directory written out. `Pacebar --statusline` reads Claude Code's JSON from stdin and prints `5h 42% · wk 18%`, from the newest reading on file, and nothing when the payload has no usage. It always exits 0. It keeps only the 5-hour and weekly numbers, the gateway spend limit when there is one, and two timestamps in `~/Library/Caches/io.github.childish-sambino.pacebar/statusline.json`, never the payload's paths or session. The time of a reading is the session transcript's modification time, so an idle session that Claude Code redraws doesn't pass old numbers off as new. Model weeks, monthly spend, and the breakdown under the weekly bar still come from the usage service. It works without Keychain access. Pacebar checks the file every 5 seconds.
 
 ### Days off from a file
 
@@ -121,6 +140,7 @@ Stdout and stderr go to `~/Library/Logs/Pacebar.log` for a source install and to
 - `swift test` runs the tests.
 - `swift run Pacebar --snapshot tmp/snapshots` renders every fixture scenario and the Settings window in light and dark.
 - `swift scripts/make-icon.swift` redraws the app icon into `Resources/AppIcon.icns`.
+- `PACEBAR_STATUSLINE_SAMPLE=/path/to/payload.json swift test --filter realStatusLineSample` checks the status line parser against a payload captured from Claude Code. Capture one by running Claude Code with a `statusLine` command that copies stdin to a file.
 - `./probe.sh` writes a raw usage response, with the token removed, to `tmp/probe/`.
 
 ## Releasing

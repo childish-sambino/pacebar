@@ -196,6 +196,33 @@ public enum Fixtures {
      "seven_day_breakdown": null}
     """#
 
+    // Synthetic, in the shape of a captured Claude Code status line payload.
+    public static let statusLineInputJSON = #"""
+    {"session_id": "00000000-0000-0000-0000-000000000000",
+     "transcript_path": "/Users/example/.claude/projects/-Users-example-app/00000000-0000-0000-0000-000000000000.jsonl",
+     "cwd": "/Users/example/app",
+     "prompt_id": "00000000-0000-0000-0000-000000000001",
+     "effort": {"level": "high"},
+     "session_name": "Example session",
+     "model": {"id": "claude-example-1", "display_name": "Example 1"},
+     "workspace": {"current_dir": "/Users/example/app", "project_dir": "/Users/example/app", "added_dirs": [],
+                   "repo": {"host": "github.com", "owner": "example", "name": "app"}},
+     "version": "2.1.333",
+     "output_style": {"name": "Concise"},
+     "cost": {"total_cost_usd": 0.24, "total_duration_ms": 11836, "total_api_duration_ms": 1714, "total_lines_added": 0, "total_lines_removed": 0},
+     "context_window": {"total_input_tokens": 46245, "total_output_tokens": 4, "context_window_size": 1000000,
+                        "current_usage": {"input_tokens": 2, "output_tokens": 4, "cache_creation_input_tokens": 29474, "cache_read_input_tokens": 16769},
+                        "used_percentage": 5, "remaining_percentage": 95},
+     "exceeds_200k_tokens": false,
+     "prompt_cache": {"warm": true, "caching_observed": true, "ttl": "1h", "expires_at": 1795881720, "requests": 1, "misses": 0,
+                      "expected_rebuilds": 0, "hit_ratio": 0.36, "cache_write_tokens": 29474, "miss_recache_tokens": 0,
+                      "last_miss_at": null, "last_miss_cause": null, "miss_causes": {}, "recache_tokens_if_cold": 46245},
+     "fast_mode": false,
+     "thinking": {"enabled": true},
+     "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": 1795895400},
+                     "seven_day": {"used_percentage": 41.2, "resets_at": 1796209200}}}
+    """#
+
     public enum Scenario: String, CaseIterable, Sendable {
         case normal
         case nearLimit = "near-limit"
@@ -216,6 +243,7 @@ public enum Fixtures {
         case spendEarlyInMonth = "spend-early-in-month"
         case spendWeekend = "spend-weekend"
         case staleRateLimited = "stale-rate-limited"
+        case statusLineFeed = "status-line-feed"
 
         /// The moment the scenario is drawn at.
         public var now: Date {
@@ -305,6 +333,16 @@ public enum Fixtures {
             return UsageViewState(isFetching: true)
         case .proWithSpend:
             return initial.applying(.success(proWithSpend(left: calm)), at: recent, locale: locale)
+        case .statusLineFeed:
+            // The last poll was nine minutes ago, and a reply 30 seconds ago supplied newer session and weekly numbers.
+            let limits = StatusLineRateLimits(
+                fiveHour: StatusLineWindow(usedPercentage: 52, resetsAt: now.addingTimeInterval(hours(2.5))),
+                sevenDay: StatusLineWindow(usedPercentage: 50, resetsAt: now.addingTimeInterval(hours(72)))
+            )
+            let seen = now.addingTimeInterval(-30)
+            return initial
+                .applying(.success(calm), at: now.addingTimeInterval(-9 * 60), locale: locale)
+                .applyingFeed(StatusLineReading(observedAt: seen, writtenAt: seen, rateLimits: limits))
         }
     }
 
