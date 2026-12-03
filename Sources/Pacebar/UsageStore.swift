@@ -6,7 +6,8 @@ import Observation
 import os
 
 /// The real Keychain read: `/usr/bin/security`. A Keychain prompt keeps it running until
-/// the user answers, so it is never terminated.
+/// the user answers, so it is never terminated. The item is pinned to the macOS account name,
+/// which is how Claude Code names it, so a stray item under another account is never returned.
 enum SecurityTool {
     private struct Running: @unchecked Sendable {
         let process: Process
@@ -16,7 +17,7 @@ enum SecurityTool {
     static func read() async -> Result<Data, FetchProblem> {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-        process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+        process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-a", NSUserName(), "-w"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
