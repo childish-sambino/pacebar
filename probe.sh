@@ -7,7 +7,7 @@ out_dir="${1:-$(cd "$(dirname "$0")" && pwd)/tmp/probe}"
 mkdir -p "$out_dir"
 out="$out_dir/usage-$(scutil --get LocalHostName)-$(date +%Y%m%d-%H%M%S).json"
 
-creds=$(security find-generic-password -s "Claude Code-credentials" -w)
+creds=$(security find-generic-password -s "Claude Code-credentials" -a "$USER" -w)
 token=$(jq -r '.claudeAiOauth.accessToken' <<<"$creds")
 # The token goes into a curl config line below, where a quote or backslash would cut it short.
 if [[ ! "$token" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then

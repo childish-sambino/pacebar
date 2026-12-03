@@ -117,7 +117,7 @@ Use one method or the other. install.sh refuses while Homebrew has pacebar insta
 
 ## Sign-in and privacy
 
-Pacebar reads Claude Code's sign-in from the login Keychain with `/usr/bin/security find-generic-password -s "Claude Code-credentials" -w`, so the Keychain prompt names `security`. Choose Always Allow. After a Deny, Pacebar stops reading on its own and shows the last numbers. Press Refresh (⌘R) to try again.
+Pacebar reads Claude Code's sign-in from the login Keychain with `/usr/bin/security find-generic-password -s "Claude Code-credentials" -a "$USER" -w`. It reads only the item stored under your macOS account name, which is the one Claude Code keeps current. The Keychain prompt names `security`. Choose Always Allow. After a Deny, Pacebar stops reading on its own and shows the last numbers. Press Refresh (⌘R) to try again.
 
 It never refreshes the token, and never writes or logs it. It sends the token only to `https://api.anthropic.com/api/oauth/usage`. When the token expires, it shows stale numbers until Claude Code refreshes it.
 
