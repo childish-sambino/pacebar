@@ -242,13 +242,14 @@ public enum Fixtures {
         case spendOverPace = "spend-over-pace"
         case spendEarlyInMonth = "spend-early-in-month"
         case spendWeekend = "spend-weekend"
+        case spendStale = "spend-stale"
         case staleRateLimited = "stale-rate-limited"
         case statusLineFeed = "status-line-feed"
 
         /// The moment the scenario is drawn at.
         public var now: Date {
             switch self {
-            case .spendOnPace, .spendUnderPace, .spendOverPace: Fixtures.paceNow
+            case .spendOnPace, .spendUnderPace, .spendOverPace, .spendStale: Fixtures.paceNow
             case .spendEarlyInMonth: Date(timeIntervalSince1970: 1_762_185_600)
             case .spendWeekend: Date(timeIntervalSince1970: 1_763_834_400)
             // 11:02 AM Central, so the footer times have two-digit hours.
@@ -260,7 +261,7 @@ public enum Fixtures {
         /// Only the dollar-paced scenarios have opted into work time.
         public var pacing: PacingSettings {
             switch self {
-            case .spendOnPace, .spendUnderPace, .spendOverPace, .spendEarlyInMonth, .spendWeekend: Fixtures.paceSettings
+            case .spendOnPace, .spendUnderPace, .spendOverPace, .spendEarlyInMonth, .spendWeekend, .spendStale: Fixtures.paceSettings
             default: .default
             }
         }
@@ -329,6 +330,11 @@ public enum Fixtures {
             return initial.applying(.success(spendNullReset(usedMinor: 20000, percent: 20)), at: recent, locale: locale)
         case .spendWeekend:
             return initial.applying(.success(spendNullReset(usedMinor: 78000, percent: 78)), at: recent, locale: locale)
+        case .spendStale:
+            // Over pace as of 1:40 PM and rate-limited since, with the retry at 2:05: stale on a spend-only seat.
+            return initial
+                .applying(.success(spendNullReset(usedMinor: 76000, percent: 76)), at: now.addingTimeInterval(-20 * 60), locale: locale)
+                .applying(.failure(.rateLimited(retryAfter: nil)), at: now, locale: locale, nextCheck: now.addingTimeInterval(300))
         case .loading:
             return UsageViewState(isFetching: true)
         case .proWithSpend:

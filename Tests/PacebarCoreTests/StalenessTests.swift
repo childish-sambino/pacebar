@@ -121,6 +121,7 @@ private func liveState(at date: Date) -> UsageViewState {
         .spendOverPace: Expected(segments: ["$760"], level: .warning, dimmed: false),
         .spendEarlyInMonth: Expected(segments: ["$200"], level: .warning, dimmed: false),
         .spendWeekend: Expected(segments: ["$780"], level: .normal, dimmed: false),
+        .spendStale: Expected(segments: ["$760"], level: .normal, dimmed: true),
         .staleRateLimited: Expected(segments: ["40%", "49%"], level: .normal, dimmed: true),
         .statusLineFeed: Expected(segments: ["52%", "50%"], level: .normal, dimmed: false),
     ]
@@ -132,6 +133,16 @@ private func liveState(at date: Date) -> UsageViewState {
         #expect(label.segments == expected.segments)
         #expect(label.level == expected.level)
         #expect(label.dimmed == expected.dimmed)
+    }
+
+    @Test func spendOnlyNumbersStayFreshForFifteenMinutes() {
+        // Both scenarios were fetched a minute before `now`.
+        let fetchedAt = now.addingTimeInterval(-60)
+        let spendOnly = Fixtures.state(.spendOnly)
+        #expect(spendOnly.freshness(now: fetchedAt.addingTimeInterval(15 * 60)) == .fresh)
+        #expect(spendOnly.freshness(now: fetchedAt.addingTimeInterval(15 * 60 + 1)) == .stale)
+        // A spend row beside 5-hour and weekly limits keeps the three minutes.
+        #expect(Fixtures.state(.proWithSpend).freshness(now: fetchedAt.addingTimeInterval(3 * 60 + 1)) == .stale)
     }
 
     @Test func credentialsUseMilliseconds() {

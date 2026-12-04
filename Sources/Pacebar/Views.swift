@@ -11,7 +11,7 @@ import SwiftUI
 enum Palette {
     /// Percents, titles, reset lines, and the bar fill while on pace.
     static let ink = Color(nsColor: .labelColor)
-    /// Captions, footer status, and stale percents.
+    /// Captions, footer status, and stale numbers.
     static let quiet = Color(nsColor: .secondaryLabelColor)
     /// The bar track.
     static let track = Color(nsColor: .quaternaryLabelColor)
@@ -163,7 +163,7 @@ struct PopoverView: View {
     private var workdayHint: some View { settingsLink("Pace by workdays in Settings\u{2026}") }
 
     private func showsHint(for row: UsageRow) -> Bool {
-        state.isSpendOnly && showsWorkdayHint && !isStale && row.spendPacing?.usesWorkTime == false && row.spendPace(now: now) != nil
+        state.isSpendOnly && showsWorkdayHint && row.spendPacing?.usesWorkTime == false && row.spendPace(now: now) != nil
     }
 
     var body: some View {
@@ -385,7 +385,7 @@ struct RowView: View {
     /// The lines of a dollar-paced row: the money, what is left today against the pace, and the reset.
     @ViewBuilder
     private func spendLines(_ spend: SpendPace, level: Level) -> some View {
-        Text(SpendText.moneyLine(spend, locale: locale)).font(.callout.monospacedDigit()).foregroundStyle(Palette.ink)
+        Text(SpendText.moneyLine(spend, locale: locale)).font(.callout.monospacedDigit()).foregroundStyle(isStale ? Palette.quiet : Palette.ink)
             .fixedSize(horizontal: false, vertical: true)
         if row.isBlocked {
             HStack(alignment: .top, spacing: 6) {
@@ -396,19 +396,18 @@ struct RowView: View {
             .font(.body.weight(.semibold).monospacedDigit())
             .foregroundStyle(Palette.ink)
         } else {
-            if !isStale {
-                let line = SpendText.paceLine(spend, now: now, locale: locale)
-                HStack(alignment: .top, spacing: 6) {
-                    if line.isOver { LevelSymbol(level: level) }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(line.primary)
-                        if let secondary = line.secondary { Text(secondary) }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
+            // Stale numbers keep the pace line, quiet like the stale percent. The over-pace symbol and the forecast wait for fresh ones.
+            let line = SpendText.paceLine(spend, now: now, locale: locale, isStale: isStale)
+            HStack(alignment: .top, spacing: 6) {
+                if line.isOver && !isStale { LevelSymbol(level: level) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(line.primary)
+                    if let secondary = line.secondary { Text(secondary) }
                 }
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
             }
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(isStale ? Palette.quiet : Palette.ink)
             Text(SpendText.resetLine(resetsAt: spend.resetsAt, now: now, timeZone: timeZone, locale: locale, blocked: false))
                 .font(.callout.monospacedDigit()).foregroundStyle(Palette.quiet)
                 .fixedSize(horizontal: false, vertical: true)

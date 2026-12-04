@@ -53,16 +53,17 @@ struct UsageClient: Sendable {
         session = URLSession(configuration: config)
     }
 
-    func fetch(_ trigger: ReadTrigger) async -> FetchResult {
+    /// The result, and the HTTP status when the usage service answered, for the poll log.
+    func fetch(_ trigger: ReadTrigger) async -> (result: FetchResult, httpStatus: Int?) {
         let stored: Data
         switch await keychain.read(trigger) {
         case .success(let data): stored = data
-        case .failure(let problem): return .failure(problem)
+        case .failure(let problem): return (.failure(problem), nil)
         }
         let token: String
         switch Credentials.token(from: stored, now: Date()) {
         case .success(let value): token = value
-        case .failure(let problem): return .failure(problem)
+        case .failure(let problem): return (.failure(problem), nil)
         }
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -72,12 +73,12 @@ struct UsageClient: Sendable {
             let (data, response) = try await session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let retryAfter = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
-            return FetchResult.from(status: status, data: data, retryAfter: retryAfter)
+            return (FetchResult.from(status: status, data: data, retryAfter: retryAfter), status)
         } catch {
             if let urlError = error as? URLError, [.notConnectedToInternet, .networkConnectionLost].contains(urlError.code) {
-                return .failure(.offline)
+                return (.failure(.offline), nil)
             }
-            return .failure(.network(error.localizedDescription))
+            return (.failure(.network(error.localizedDescription)), nil)
         }
     }
 }
@@ -124,7 +125,9 @@ struct Notifier {
 final class UsageStore {
     private(set) var state = UsageViewState.initial
     /// Ticks every 30 s so the menu bar label notices staleness and passed resets between polls, and the days-off file is checked.
-    private(set) var clock = Date()
+    private(set) var clock = Date() {
+        didSet { logFreshnessChange() }
+    }
 
     private var ledger: AlertLedger
     private let client = UsageClient()
@@ -139,6 +142,9 @@ final class UsageStore {
     private var feedModified: Date?
     private var lastPollAttempt: Date?
     private var lastCadence: TimeInterval?
+    /// The freshness and data time at the last clock change, so going stale and fresh again are each logged once.
+    private var loggedFreshness: Freshness?
+    private var loggedDataAt: Date?
 
     private static let ledgerKey = "alertLedger"
     private static let pacingKey = "pacing"
@@ -310,8 +316,11 @@ final class UsageStore {
         Task { await notifier?.requestAuthorization() }
         pollTask = Task {
             while !Task.isCancelled {
-                // The loop ticks and the cadence decides: a fresh reading from Claude Code's status line slows the polling.
-                if Polling.isDue(now: Date(), lastAttempt: lastPollAttempt, feedObservedAt: state.pollingFeedObservedAt) {
+                // The loop ticks and the cadence decides: a fresh reading from Claude Code's status line slows the polling,
+                // and so does an account whose only limit is monthly spend.
+                if Polling.isDue(
+                    now: Date(), lastAttempt: lastPollAttempt, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly
+                ) {
                     await refresh()
                 }
                 logCadenceChange()
@@ -345,10 +354,34 @@ final class UsageStore {
     }
 
     private func logCadenceChange() {
-        let cadence = Polling.cadence(now: Date(), feedObservedAt: state.pollingFeedObservedAt)
+        let cadence = Polling.cadence(now: Date(), feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly)
         guard cadence != lastCadence else { return }
         lastCadence = cadence
-        logger.info("\(cadence == Polling.feedInterval ? "polling every 10 min while Claude Code's status line is sending usage" : "polling every minute", privacy: .public)")
+        let text = switch cadence {
+        case Polling.feedInterval: "polling every 10 min while Claude Code's status line is sending usage"
+        case Polling.spendOnlyInterval: "polling every 5 min: the account's only limit is monthly spend"
+        default: "polling every minute"
+        }
+        logger.notice("\(text, privacy: .public)")
+    }
+
+    /// Logs the numbers on screen going stale and becoming fresh again, with their age. It runs on every clock change
+    /// (each 30 s tick, poll, and status line reading) and writes only on a change.
+    private func logFreshnessChange() {
+        let freshness = state.freshness(now: clock)
+        let dataAt = state.dataAt
+        let previous = loggedFreshness
+        let previousDataAt = loggedDataAt
+        loggedFreshness = freshness
+        loggedDataAt = dataAt
+        if freshness == .stale, previous != .stale, let dataAt {
+            let age = Int(clock.timeIntervalSince(dataAt))
+            let limit = Int(state.staleAfter)
+            logger.notice("numbers stale: \(age, privacy: .public) s old, past the \(limit, privacy: .public) s limit")
+        } else if freshness == .fresh, previous == .stale, let previousDataAt {
+            let age = Int(clock.timeIntervalSince(previousDataAt))
+            logger.notice("numbers fresh again: the last ones were \(age, privacy: .public) s old")
+        }
     }
 
     /// Reads the feed file when it changed, lays the reading over the rows, and checks alerts. A reading
@@ -370,32 +403,50 @@ final class UsageStore {
     func refresh(_ trigger: ReadTrigger = .automatic) async {
         guard backoff.allows(trigger, now: Date()) else { return }
         guard !state.isFetching else { return }
-        lastPollAttempt = Date()
+        let attempt = Date()
+        lastPollAttempt = attempt
         state.isFetching = true
-        var result = await client.fetch(trigger)
+        var (result, httpStatus) = await client.fetch(trigger)
         if case .failure(let problem) = result, problem.isNetwork {
             // The network is often still coming up (after a wake, say). Retry once before showing a banner.
-            logger.info("network failure, retrying once")
+            let description = String(describing: problem)
+            let wait = Int(Polling.networkRetry)
+            logger.notice("\(description, privacy: .public), retrying once in \(wait, privacy: .public) s")
             try? await Task.sleep(for: .seconds(Polling.networkRetry))
-            result = await client.fetch(trigger)
+            (result, httpStatus) = await client.fetch(trigger)
         }
         let now = Date()
         switch result {
         case .success: backoff.recordSuccess(now: now)
-        case .failure(.rateLimited(let retryAfter)):
-            backoff.recordRateLimit(retryAfter: retryAfter, now: now)
-            let wait = retryAfter.map { "\(Int($0)) s" } ?? "none"
-            logger.info("rate limited (429): retry-after \(wait, privacy: .public), \(self.backoff.consecutive, privacy: .public) in a row, next check \(self.backoff.nextCheck?.description ?? "-", privacy: .public)")
+        case .failure(.rateLimited(let retryAfter)): backoff.recordRateLimit(retryAfter: retryAfter, now: now)
         default: break
         }
         // Only a 429 puts a next check in the footer; the spacing after a success still gates polling.
-        state = state.applying(result, at: now, nextCheck: backoff.isLimited ? backoff.nextCheck : nil)
+        let retryAt = backoff.isLimited ? backoff.nextCheck.map { state.retryAt(lastAttempt: attempt, backoffUntil: $0) } : nil
+        state = state.applying(result, at: now, nextCheck: retryAt)
+        logPoll(result, httpStatus: httpStatus, trigger: trigger, attempt: attempt, now: now)
         clock = now
+        if case .success = result { await evaluateAlerts(now: now) }
+    }
+
+    /// One line per poll at a level macOS keeps: the outcome, the HTTP status when the service answered, any
+    /// Retry-After, and when the loop asks next as things stand.
+    private func logPoll(_ result: FetchResult, httpStatus: Int?, trigger: ReadTrigger, attempt: Date, now: Date) {
+        let cadence = Polling.cadence(now: now, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly)
+        let due = attempt.addingTimeInterval(cadence)
+        let next = Int(max(due, backoff.nextCheck ?? due).timeIntervalSince(now).rounded())
+        let source = trigger == .explicit ? "refresh" : "poll"
+        let http = httpStatus.map { "HTTP \($0)" } ?? "no response"
+        let consecutive = backoff.consecutive
         switch result {
         case .success:
-            await evaluateAlerts(now: now)
+            logger.notice("\(source, privacy: .public) ok (\(http, privacy: .public)), next check in \(next, privacy: .public) s")
+        case .failure(.rateLimited(let retryAfter)):
+            let wait = retryAfter.map { "\(Int($0)) s" } ?? "none"
+            logger.notice("\(source, privacy: .public) rate limited (\(http, privacy: .public)): retry-after \(wait, privacy: .public), \(consecutive, privacy: .public) in a row, next check in \(next, privacy: .public) s")
         case .failure(let problem):
-            logger.error("poll failed: \(String(describing: problem), privacy: .public)")
+            let description = String(describing: problem)
+            logger.error("\(source, privacy: .public) failed (\(http, privacy: .public)): \(description, privacy: .public), next check in \(next, privacy: .public) s")
         }
     }
 

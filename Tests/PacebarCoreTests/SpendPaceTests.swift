@@ -94,10 +94,22 @@ private func lines(_ row: UsageRow, now: Date = Fixtures.paceNow) throws -> (mon
         #expect(label.help == "Monthly spend: $630 of $1,000. On pace, $37 left today.")
         #expect(label.accessibilityText == "Claude usage: Monthly spend: $630 of $1,000. On pace, $37 left today.")
         #expect(label.segments == ["$630"])
-        // Stale numbers carry no pace.
-        #expect(state.label(now: Fixtures.paceNow.addingTimeInterval(600)).help == "Monthly spend")
+        // Stale numbers keep the sentence and say they are out of date. What is left today holds all day.
+        let stale = state.label(now: Fixtures.paceNow.addingTimeInterval(16 * 60))
+        #expect(stale.dimmed)
+        #expect(stale.help == "Monthly spend: $630 of $1,000. On pace, $37 left today. Out of date.")
         // A Pro account keeps the usual tooltip.
         #expect(Fixtures.state(.proWithSpend).label(now: Fixtures.now).help == "5-hour · weekly")
+    }
+
+    @Test func staleNumbersKeepThePaceButNotTheWayBack() throws {
+        let row = spendRow(usedMinor: 76000)
+        let spend = try #require(row.spendPace(now: Fixtures.paceNow))
+        let line = SpendText.paceLine(spend, now: Fixtures.paceNow, locale: usEnglish, isStale: true)
+        #expect(plain(line.primary) == "$114 over pace")
+        #expect(line.secondary == nil)
+        let spoken = row.accessibilityLabel(now: Fixtures.paceNow, timeZone: centralTime, locale: usEnglish, isStale: true)
+        #expect(plain(spoken) == "Monthly spend: $760 of $1,000. $114 over pace. Resets Nov 30 at 6:00 PM. Out of date.")
     }
 
     @Test func overPaceSpeaksTheWayBack() throws {

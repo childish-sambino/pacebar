@@ -213,4 +213,55 @@ private let chicago = TimeZone(identifier: "America/Chicago")!
         let recovered = limited.applying(.success(Fixtures.live()), at: now.addingTimeInterval(400), locale: enUS)
         #expect(recovered.nextCheck == nil)
     }
+
+    /// A spend-only seat polled the way the loop polls. The first request goes out at once, before the account type is
+    /// known, and then one every 5 minutes. The first two 429s fit inside that spacing, the third backoff step is longer
+    /// and takes over, and the footer's retry is always when the next request goes out.
+    @Test func aSpendOnlySeatIsPolledEveryFiveMinutesUntilTheBackoffIsLonger() throws {
+        let response = try UsageResponse.decode(Data(Fixtures.spendOnlyJSON.utf8))
+        var state = UsageViewState.initial
+        var backoff = RateLimitBackoff()
+        var lastAttempt: Date?
+        var clock = now
+        var requests: [TimeInterval] = []
+        var retries: [TimeInterval] = []
+        while clock < now.addingTimeInterval(2400) {
+            if Polling.isDue(now: clock, lastAttempt: lastAttempt, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly),
+               backoff.allows(.automatic, now: clock) {
+                lastAttempt = clock
+                requests.append(clock.timeIntervalSince(now))
+                // The second, third, and fourth requests are rate-limited.
+                if (2...4).contains(requests.count) {
+                    backoff.recordRateLimit(retryAfter: nil, now: clock)
+                    let retryAt = state.retryAt(lastAttempt: clock, backoffUntil: try #require(backoff.nextCheck))
+                    retries.append(retryAt.timeIntervalSince(now))
+                    state = state.applying(.failure(.rateLimited(retryAfter: nil)), at: clock, locale: enUS, nextCheck: retryAt)
+                } else {
+                    backoff.recordSuccess(now: clock)
+                    state = state.applying(.success(response), at: clock, locale: enUS)
+                }
+            }
+            clock = clock.addingTimeInterval(Polling.sleepInterval(now: clock, nextCheck: backoff.nextCheck))
+        }
+        #expect(requests == [0, 300, 600, 900, 1380, 1860, 2340])
+        #expect(retries == [600, 900, 1380])
+    }
+
+    @Test func aSpendOnlySeatPollsEveryMinuteWhileABannerShows() {
+        var state = Fixtures.state(.spendOnly)
+        func cadence() -> TimeInterval {
+            Polling.cadence(now: now, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly)
+        }
+        #expect(cadence() == 300)
+        // The banners say they retry every minute, and a refreshed sign-in is picked up within one.
+        for problem in [FetchProblem.offline, .http(500), .tokenExpired] {
+            state.problem = problem
+            #expect(cadence() == 60, "\(problem)")
+        }
+        // A 429 shows no banner, so the 5 minutes come back and the backoff spaces the retries.
+        state = state.applying(.failure(.rateLimited(retryAfter: nil)), at: now, locale: enUS)
+        #expect(cadence() == 300)
+        // An account with limits besides monthly spend keeps the minute.
+        #expect(!Fixtures.state(.proWithSpend).pollsAsSpendOnly)
+    }
 }

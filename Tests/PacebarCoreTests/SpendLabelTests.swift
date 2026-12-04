@@ -20,6 +20,7 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
 @Suite struct SpendLabelTests {
     // Under: $400 spent, $246 below the even share. On pace: $630, $16 below. Over: $760, $114 above.
     // Weekend: $780 on Saturday noon, $53 below, with no work time left today.
+    // Stale: the over-pace numbers, 20 minutes old.
     static let cases: [SpendLabelCase] = [
         (.dollars, .spendUnderPace, ["$400"], [.normal]),
         (.dollars, .spendOnPace, ["$630"], [.normal]),
@@ -41,6 +42,11 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
         (.percentAndPace, .spendOnPace, ["63%", "On pace"], [.normal, .normal]),
         (.percentAndPace, .spendOverPace, ["76%", "$114 over"], [.normal, .warning]),
         (.percentAndPace, .spendWeekend, ["78%", "On pace"], [.normal, .normal]),
+        (.dollars, .spendStale, ["$760"], [.normal]),
+        (.pace, .spendStale, ["$114 over"], [.normal]),
+        (.signed, .spendStale, ["+$114"], [.normal]),
+        (.leftToday, .spendStale, ["$0 left"], [.normal]),
+        (.percentAndPace, .spendStale, ["76%", "$114 over"], [.normal, .normal]),
     ]
 
     @Test(arguments: cases) func eachStyleReadsAndTintsPerPaceState(_ c: SpendLabelCase) {
@@ -48,6 +54,7 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
         #expect(model.segments == c.segments, "\(c.style) \(c.scenario)")
         #expect(model.levels == c.levels, "\(c.style) \(c.scenario)")
         #expect(model.level == c.levels.max())
+        #expect(model.dimmed == (c.scenario == .spendStale), "\(c.style) \(c.scenario)")
     }
 
     @Test func aSignedGapShowsZeroOnlyWhenItRoundsToZero() {
@@ -86,9 +93,6 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
             state = state.applying(.success(noLimit), at: Fixtures.paceNow.addingTimeInterval(-60), locale: usEnglish)
             #expect(state.label(now: Fixtures.paceNow).segments == ["$400"], "\(style) with no limit")
             #expect(Fixtures.state(.loading, spendLabel: style).label(now: Fixtures.now).segments == ["…"], "\(style) loading")
-            // Stale numbers carry no pace in the popover, so the label keeps the last dollars.
-            let stale = Fixtures.state(.spendUnderPace, spendLabel: style).label(now: Fixtures.paceNow.addingTimeInterval(600))
-            #expect(stale.segments == ["$400"], "\(style) stale")
         }
     }
 
@@ -107,6 +111,12 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
             let model = label(style, .spendOverPace)
             #expect(model.help == plain.help)
             #expect(model.accessibilityText == plain.accessibilityText)
+        }
+        // Stale numbers keep the sentence in every style, without when pausing gets back on pace.
+        for style in SpendLabelStyle.allCases {
+            let stale = label(style, .spendStale)
+            #expect(stale.help == "Monthly spend: $760 of $1,000. $114 over pace. Out of date.", "\(style)")
+            #expect(stale.accessibilityText == "Claude usage: \(stale.help)", "\(style)")
         }
     }
 
