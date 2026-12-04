@@ -66,8 +66,8 @@ private let chicago = TimeZone(identifier: "America/Chicago")!
         #expect(backoff.allows(.automatic, now: now))
     }
 
-    /// An endpoint that accepts one request per 120 s, polled the way the loop polls:
-    /// at `Polling.sleepInterval` steps, asking the backoff gate each time.
+    /// An endpoint that accepts one request per 120 s, polled at `Polling.sleepInterval` steps toward the
+    /// backoff's next check, asking the backoff gate each time.
     @Test func anEndpointLimitedToOneRequestPerTwoMinutesStopsReturning429() {
         var backoff = RateLimitBackoff()
         var lastAccepted: Date?
@@ -241,10 +241,58 @@ private let chicago = TimeZone(identifier: "America/Chicago")!
                     state = state.applying(.success(response), at: clock, locale: enUS)
                 }
             }
-            clock = clock.addingTimeInterval(Polling.sleepInterval(now: clock, nextCheck: backoff.nextCheck))
+            let cadence = Polling.cadence(now: clock, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly)
+            let nextPoll = Polling.nextPoll(lastAttempt: lastAttempt, cadence: cadence, backoffUntil: backoff.nextCheck)
+            clock = clock.addingTimeInterval(Polling.sleepInterval(now: clock, nextCheck: nextPoll))
         }
         #expect(requests == [0, 300, 600, 900, 1380, 1860, 2340])
         #expect(retries == [600, 900, 1380])
+    }
+
+    /// A refresh outside the loop (the Refresh button, a wake, the popover opening) shifts the loop's rhythm off its own
+    /// 60 s grid, and a Retry-After of 150 s is off the grid too. The loop re-reads when the next poll is each tick and
+    /// lands on it, so the request goes out when the footer says it will.
+    @Test func aSpendOnlySeatPollsWhenTheFooterSaysAfterARefreshAndAnOffGridRetryAfter() throws {
+        let response = try UsageResponse.decode(Data(Fixtures.spendOnlyJSON.utf8))
+        var state = UsageViewState.initial
+        var backoff = RateLimitBackoff()
+        var lastAttempt: Date?
+        var clock = now
+        var outsideRefreshPending = true
+        var requests: [TimeInterval] = []
+        var retries: [TimeInterval] = []
+        func request(at time: Date, retryAfter: TimeInterval? = nil) throws {
+            lastAttempt = time
+            requests.append(time.timeIntervalSince(now))
+            if let retryAfter {
+                backoff.recordRateLimit(retryAfter: retryAfter, now: time)
+                let retryAt = state.retryAt(lastAttempt: time, backoffUntil: try #require(backoff.nextCheck))
+                retries.append(retryAt.timeIntervalSince(now))
+                state = state.applying(.failure(.rateLimited(retryAfter: retryAfter)), at: time, locale: enUS, nextCheck: retryAt)
+            } else {
+                backoff.recordSuccess(now: time)
+                state = state.applying(.success(response), at: time, locale: enUS)
+            }
+        }
+        while clock < now.addingTimeInterval(1500) {
+            // A refresh at 100 s lands between two ticks.
+            if outsideRefreshPending, clock >= now.addingTimeInterval(100) {
+                outsideRefreshPending = false
+                try request(at: now.addingTimeInterval(100))
+            }
+            if Polling.isDue(now: clock, lastAttempt: lastAttempt, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly),
+               backoff.allows(.automatic, now: clock) {
+                // The request after the refresh is rate-limited with a Retry-After that is not on the 60 s grid.
+                try request(at: clock, retryAfter: requests.count == 2 ? 150 : nil)
+            }
+            let cadence = Polling.cadence(now: clock, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly)
+            let nextPoll = Polling.nextPoll(lastAttempt: lastAttempt, cadence: cadence, backoffUntil: backoff.nextCheck)
+            clock = clock.addingTimeInterval(Polling.sleepInterval(now: clock, nextCheck: nextPoll))
+        }
+        // The first request at 0 s, the refresh at 100 s, the next 5 minutes after it, then the 429 whose footer says 700 s
+        // (the Retry-After ends at 550 s, before the 5 minutes do) and the request that follows lands there.
+        #expect(requests == [0, 100, 400, 700, 1000, 1300])
+        #expect(retries == [700])
     }
 
     @Test func aSpendOnlySeatPollsEveryMinuteWhileABannerShows() {

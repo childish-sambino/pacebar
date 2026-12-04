@@ -325,7 +325,7 @@ final class UsageStore {
                 }
                 logCadenceChange()
                 // The suspending clock stops during sleep, so the wake observer's delay decides the first poll after a wake.
-                let sleep = Polling.sleepInterval(now: Date(), nextCheck: backoff.nextCheck)
+                let sleep = Polling.sleepInterval(now: Date(), nextCheck: nextPollTime(now: Date()))
                 try? await Task.sleep(for: .seconds(sleep), clock: .suspending)
             }
         }
@@ -351,6 +351,13 @@ final class UsageStore {
                 await self?.refresh()
             }
         }
+    }
+
+    /// When the loop next asks for usage, as things stand: the cadence after the last attempt, or the end of the
+    /// backoff when that is later.
+    private func nextPollTime(now: Date) -> Date? {
+        let cadence = Polling.cadence(now: now, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly)
+        return Polling.nextPoll(lastAttempt: lastPollAttempt, cadence: cadence, backoffUntil: backoff.nextCheck)
     }
 
     private func logCadenceChange() {
@@ -424,17 +431,15 @@ final class UsageStore {
         // Only a 429 puts a next check in the footer; the spacing after a success still gates polling.
         let retryAt = backoff.isLimited ? backoff.nextCheck.map { state.retryAt(lastAttempt: attempt, backoffUntil: $0) } : nil
         state = state.applying(result, at: now, nextCheck: retryAt)
-        logPoll(result, httpStatus: httpStatus, trigger: trigger, attempt: attempt, now: now)
+        logPoll(result, httpStatus: httpStatus, trigger: trigger, now: now)
         clock = now
         if case .success = result { await evaluateAlerts(now: now) }
     }
 
     /// One line per poll at a level macOS keeps: the outcome, the HTTP status when the service answered, any
     /// Retry-After, and when the loop asks next as things stand.
-    private func logPoll(_ result: FetchResult, httpStatus: Int?, trigger: ReadTrigger, attempt: Date, now: Date) {
-        let cadence = Polling.cadence(now: now, feedObservedAt: state.pollingFeedObservedAt, spendOnly: state.pollsAsSpendOnly)
-        let due = attempt.addingTimeInterval(cadence)
-        let next = Int(max(due, backoff.nextCheck ?? due).timeIntervalSince(now).rounded())
+    private func logPoll(_ result: FetchResult, httpStatus: Int?, trigger: ReadTrigger, now: Date) {
+        let next = Int((nextPollTime(now: now) ?? now).timeIntervalSince(now).rounded())
         let source = trigger == .explicit ? "refresh" : "poll"
         let http = httpStatus.map { "HTTP \($0)" } ?? "no response"
         let consecutive = backoff.consecutive

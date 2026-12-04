@@ -17,10 +17,19 @@ public enum Polling {
     /// How often the app looks at the status line feed's file.
     public static let feedCheckInterval: TimeInterval = 5
 
+    /// When the poll loop next asks for usage: one cadence after the last attempt, or when the backoff ends if that
+    /// is later. Nil before the first attempt, which goes out at once. The loop sleeps toward this time and the log
+    /// and the footer report it, so each is when the request actually goes out, whichever trigger made the last attempt.
+    public static func nextPoll(lastAttempt: Date?, cadence: TimeInterval, backoffUntil: Date?) -> Date? {
+        guard let lastAttempt else { return nil }
+        let due = lastAttempt.addingTimeInterval(cadence)
+        return max(due, backoffUntil ?? due)
+    }
+
     /// How long the poll loop sleeps before it asks again. The loop wakes at least every
-    /// `interval` and lets the backoff gate decide, so a backoff cleared in the meantime
-    /// (say by an explicit refresh) is noticed within a minute. When the next check falls
-    /// inside this tick, the loop lands on it, so the footer's time is when the check happens.
+    /// `interval` and re-reads the next poll time, so a backoff cleared in the meantime
+    /// (say by an explicit refresh) or an attempt made outside the loop is noticed within a minute.
+    /// When the next poll falls inside this tick, the loop lands on it.
     public static func sleepInterval(now: Date, nextCheck: Date?) -> TimeInterval {
         guard let wait = nextCheck?.timeIntervalSince(now), wait > 0, wait < interval else { return interval }
         return max(1, wait)
@@ -269,10 +278,11 @@ public struct UsageViewState: Equatable, Sendable {
 
     /// When the footer says polling resumes after a 429: the backoff's next check, or on a spend-only account the next
     /// 5-minute poll when that comes later, since its cadence outlasts the backoff's first two steps. A 429 clears any
-    /// problem, so the spend-only cadence is the one that follows it.
+    /// problem, so the spend-only cadence is the one that follows it. The poll loop lands on this time, so it is when
+    /// the request goes out.
     public func retryAt(lastAttempt: Date, backoffUntil: Date) -> Date {
         guard isSpendOnly else { return backoffUntil }
-        return max(backoffUntil, lastAttempt.addingTimeInterval(Polling.spendOnlyInterval))
+        return Polling.nextPoll(lastAttempt: lastAttempt, cadence: Polling.spendOnlyInterval, backoffUntil: backoffUntil) ?? backoffUntil
     }
 
     /// Whether a covering reading is fresh. The usage service is then polled slowly, and its transient failures
