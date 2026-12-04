@@ -91,12 +91,12 @@ struct LabelSheet: View {
     }
 }
 
-/// The label of a spend-only account in every style, in each pace state, over a menu bar strip.
+/// The label of a spend-only account in every style, in each pace state and stale, over a menu bar strip.
 struct SpendLabelSheet: View {
     let scheme: ColorScheme
 
     private static let columns: [(title: String, scenario: Fixtures.Scenario)] = [
-        ("under", .spendUnderPace), ("on pace", .spendOnPace), ("over", .spendOverPace), ("weekend", .spendWeekend),
+        ("under", .spendUnderPace), ("on pace", .spendOnPace), ("over", .spendOverPace), ("weekend", .spendWeekend), ("stale", .spendStale),
     ]
     private static let names: [SpendLabelStyle: String] = [
         .dollars: "dollars", .pace: "pace", .signed: "signed", .leftToday: "leftToday", .percentAndPace: "percentAndPace",

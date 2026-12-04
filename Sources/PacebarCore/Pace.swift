@@ -87,10 +87,11 @@ extension UsageRow {
     }
 
     public func accessibilityLabel(now: Date, timeZone: TimeZone, locale: Locale, isStale: Bool) -> String {
-        // Stale numbers carry no pace, and a blocked row has nothing left to pace.
-        if !isStale, !isBlocked, let spend = spendPace(now: now) {
+        // A dollar-paced row speaks its pace on stale numbers too, without the forecast. A blocked row has nothing left to pace.
+        if !isBlocked, let spend = spendPace(now: now) {
             let reset = SpendText.resetLine(resetsAt: spend.resetsAt, now: now, timeZone: timeZone, locale: locale, blocked: false)
-            return "\(SpendText.sentence(title: title, spend, now: now, locale: locale)) \(reset)."
+            let sentence = SpendText.sentence(title: title, spend, now: now, locale: locale, isStale: isStale)
+            return "\(sentence) \(reset).\(isStale ? " Out of date." : "")"
         }
         var parts = [title, "\(roundedPercent) percent"]
         if isBlocked { parts.append("limit reached") }

@@ -3,6 +3,11 @@ import Foundation
 public enum Polling {
     public static let interval: TimeInterval = 60
     public static let staleAfter: TimeInterval = 180
+    /// How often the usage service is polled on an account whose only limit is monthly spend. Nothing else supplies
+    /// its numbers and a month's spend moves slowly, so fewer requests run into the service's rate limit.
+    public static let spendOnlyInterval: TimeInterval = 300
+    /// How long a spend-only account's numbers stay fresh: three of its polls, so two misses in a row don't dim the label.
+    public static let spendOnlyStaleAfter: TimeInterval = 900
     /// Pause after a wake from sleep before polling, so the network can come back.
     public static let wakeDelay: TimeInterval = 5
     /// One quick retry after a network failure, before waiting out the full interval.
@@ -12,10 +17,19 @@ public enum Polling {
     /// How often the app looks at the status line feed's file.
     public static let feedCheckInterval: TimeInterval = 5
 
+    /// When the poll loop next asks for usage: one cadence after the last attempt, or when the backoff ends if that
+    /// is later. Nil before the first attempt, which goes out at once. The loop sleeps toward this time and the log
+    /// and the footer report it, so each is when the request actually goes out, whichever trigger made the last attempt.
+    public static func nextPoll(lastAttempt: Date?, cadence: TimeInterval, backoffUntil: Date?) -> Date? {
+        guard let lastAttempt else { return nil }
+        let due = lastAttempt.addingTimeInterval(cadence)
+        return max(due, backoffUntil ?? due)
+    }
+
     /// How long the poll loop sleeps before it asks again. The loop wakes at least every
-    /// `interval` and lets the backoff gate decide, so a backoff cleared in the meantime
-    /// (say by an explicit refresh) is noticed within a minute. When the next check falls
-    /// inside this tick, the loop lands on it, so the footer's time is when the check happens.
+    /// `interval` and re-reads the next poll time, so a backoff cleared in the meantime
+    /// (say by an explicit refresh) or an attempt made outside the loop is noticed within a minute.
+    /// When the next poll falls inside this tick, the loop lands on it.
     public static func sleepInterval(now: Date, nextCheck: Date?) -> TimeInterval {
         guard let wait = nextCheck?.timeIntervalSince(now), wait > 0, wait < interval else { return interval }
         return max(1, wait)
@@ -26,16 +40,18 @@ public enum Polling {
         observedAt.map { now.timeIntervalSince($0) <= staleAfter } ?? false
     }
 
-    /// The spacing between usage requests: slow while a fresh reading covers the rows, otherwise the usual minute.
-    public static func cadence(now: Date, feedObservedAt: Date?) -> TimeInterval {
-        feedIsFresh(observedAt: feedObservedAt, now: now) ? feedInterval : interval
+    /// The spacing between usage requests: slow while a fresh reading covers the rows, every 5 minutes on a
+    /// spend-only account, otherwise the usual minute.
+    public static func cadence(now: Date, feedObservedAt: Date?, spendOnly: Bool = false) -> TimeInterval {
+        if feedIsFresh(observedAt: feedObservedAt, now: now) { return feedInterval }
+        return spendOnly ? spendOnlyInterval : interval
     }
 
     /// Whether the poll loop's tick should ask for usage. The loop wakes every tick, so a cadence change takes
     /// effect within a minute, and the second of slack keeps a tick that lands just early from waiting a whole one.
-    public static func isDue(now: Date, lastAttempt: Date?, feedObservedAt: Date?) -> Bool {
+    public static func isDue(now: Date, lastAttempt: Date?, feedObservedAt: Date?, spendOnly: Bool = false) -> Bool {
         guard let lastAttempt else { return true }
-        return now.timeIntervalSince(lastAttempt) >= cadence(now: now, feedObservedAt: feedObservedAt) - 1
+        return now.timeIntervalSince(lastAttempt) >= cadence(now: now, feedObservedAt: feedObservedAt, spendOnly: spendOnly) - 1
     }
 }
 
@@ -255,6 +271,20 @@ public struct UsageViewState: Equatable, Sendable {
         return coveringFeed?.observedAt
     }
 
+    /// Whether the usage service is polled at the spend-only pace. A problem on screen keeps the minute cadence, as in
+    /// `pollingFeedObservedAt`: most banners say they retry every minute, and a refreshed sign-in is picked up within one.
+    /// A 429 records no problem, so the slow pace holds through a backoff.
+    public var pollsAsSpendOnly: Bool { isSpendOnly && problem == nil }
+
+    /// When the footer says polling resumes after a 429: the backoff's next check, or on a spend-only account the next
+    /// 5-minute poll when that comes later, since its cadence outlasts the backoff's first two steps. A 429 clears any
+    /// problem, so the spend-only cadence is the one that follows it. The poll loop lands on this time, so it is when
+    /// the request goes out.
+    public func retryAt(lastAttempt: Date, backoffUntil: Date) -> Date {
+        guard isSpendOnly else { return backoffUntil }
+        return Polling.nextPoll(lastAttempt: lastAttempt, cadence: Polling.spendOnlyInterval, backoffUntil: backoffUntil) ?? backoffUntil
+    }
+
     /// Whether a covering reading is fresh. The usage service is then polled slowly, and its transient failures
     /// don't matter.
     public func feedIsLive(now: Date) -> Bool {
@@ -272,11 +302,15 @@ public struct UsageViewState: Equatable, Sendable {
     public var hasSpendRow: Bool { rows.contains(where: \.isSpend) }
     public var hasWeeklyRow: Bool { rows.contains { $0.windowLength == Window.week } }
 
-    /// Stale means the numbers are older than `Polling.staleAfter`. A recorded
+    /// How old the numbers can get before they are stale: 15 minutes on a spend-only account, which is polled every 5,
+    /// and 3 on every other.
+    public var staleAfter: TimeInterval { isSpendOnly ? Polling.spendOnlyStaleAfter : Polling.staleAfter }
+
+    /// Stale means the numbers are older than `staleAfter`. A recorded
     /// problem alone doesn't make them stale: one failed poll shouldn't gray out a warning.
     public func freshness(now: Date) -> Freshness {
         if rows.isEmpty && dataAt == nil { return problem == nil ? .loading : .failed }
-        if let dataAt, now.timeIntervalSince(dataAt) > Polling.staleAfter { return .stale }
+        if let dataAt, now.timeIntervalSince(dataAt) > staleAfter { return .stale }
         return .fresh
     }
 
@@ -316,11 +350,11 @@ public struct UsageViewState: Equatable, Sendable {
             // A row past its reset no longer counts. The level comes from the last known rows
             // even when they're stale, so a missed poll never hides a warning.
             levels = labelRows.map { $0.hasReset(now: now) ? .normal : $0.level }
-            // A lone spend row with a pace takes its text and tint from the chosen style, and over pace warns in
-            // every style. Stale numbers carry no pace, as in the popover.
-            if freshness == .fresh, labelRows.count == 1, let row = labelRows.first,
+            // A lone spend row with a pace takes its text from the chosen style, on stale numbers too, where the label
+            // is dimmed. Over pace warns in every style, but only on fresh numbers, as in the popover.
+            if labelRows.count == 1, let row = labelRows.first,
                row.isSpend, !row.hasReset(now: now), let spend = row.spendPace(now: now) {
-                (segments, levels) = SpendText.label(pacing.spendLabel, row: row, spend, locale: locale)
+                (segments, levels) = SpendText.label(pacing.spendLabel, row: row, spend, locale: locale, isStale: freshness == .stale)
             }
         }
 
@@ -336,8 +370,10 @@ public struct UsageViewState: Equatable, Sendable {
         var accessibilityText = "Claude usage: \(spoken)"
         if let only = labelRows.first, labelRows.count == 1, only.isSpend {
             help = "Monthly spend"
-            if freshness == .fresh, !only.hasReset(now: now), let spend = only.spendPace(now: now) {
-                let sentence = SpendText.sentence(title: only.title, spend, now: now, locale: locale)
+            if !only.hasReset(now: now), let spend = only.spendPace(now: now) {
+                // Stale numbers keep the sentence, without the forecast, and say they are out of date.
+                let stale = freshness == .stale
+                let sentence = SpendText.sentence(title: only.title, spend, now: now, locale: locale, isStale: stale) + (stale ? " Out of date." : "")
                 help = sentence
                 accessibilityText = "Claude usage: \(sentence)"
             }

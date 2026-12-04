@@ -135,11 +135,12 @@ public enum SpendText {
 
     /// The menu bar label of a lone spend row, with a level for each segment. The row's 80% and 95% level
     /// stays on the percent. Over pace adds a warning to the one segment that carries the pace, unless the
-    /// percent is already hot, so a label never holds two pills.
+    /// percent is already hot, so a label never holds two pills. Stale numbers keep the text, and the over-pace
+    /// warning waits for fresh ones.
     public static func label(
-        _ style: SpendLabelStyle, row: UsageRow, _ pace: SpendPace, locale: Locale
+        _ style: SpendLabelStyle, row: UsageRow, _ pace: SpendPace, locale: Locale, isStale: Bool = false
     ) -> (segments: [String], levels: [Level]) {
-        let paceLevel: Level = pace.isOver ? .warning : .normal
+        let paceLevel: Level = pace.isOver && !isStale ? .warning : .normal
         let text: String
         switch style {
         case .dollars:
@@ -160,11 +161,13 @@ public enum SpendText {
     }
 
     /// The popover's pace block. On or under pace it is one line that leads with what is left today.
-    /// Over pace the second line says when spend gets back on pace if it stops.
-    public static func paceLine(_ pace: SpendPace, now: Date, locale: Locale) -> (primary: String, secondary: String?, isOver: Bool) {
+    /// Over pace the second line says when spend gets back on pace if it stops, a forecast that stale numbers leave out.
+    public static func paceLine(
+        _ pace: SpendPace, now: Date, locale: Locale, isStale: Bool = false
+    ) -> (primary: String, secondary: String?, isOver: Bool) {
         switch pace.status {
         case .over:
-            let when = backOnPaceWhen(pace, now: now, locale: locale).map { "Back on pace \($0) if you pause" }
+            let when = isStale ? nil : backOnPaceWhen(pace, now: now, locale: locale).map { "Back on pace \($0) if you pause" }
             return ("\(gap(pace, locale: locale)) over pace", when, true)
         case .onPace, .under:
             let state = pace.status == .onPace ? "on pace" : "\(gap(pace, locale: locale)) under pace"
@@ -189,13 +192,14 @@ public enum SpendText {
     }
 
     /// The tooltip and VoiceOver sentence: "Monthly spend: $630 of $1,000. On pace, $37 left today."
-    public static func sentence(title: String, _ pace: SpendPace, now: Date, locale: Locale) -> String {
+    /// Stale numbers leave out when spend gets back on pace, which is a forecast.
+    public static func sentence(title: String, _ pace: SpendPace, now: Date, locale: Locale, isStale: Bool = false) -> String {
         let amounts = "\(title): \(money(pace.used, pace, locale: locale)) of \(money(pace.limit, pace, locale: locale))."
         let left = leftToday(pace, locale: locale)?.lowercasedFirst
         let state: String
         switch pace.status {
         case .over:
-            let back = backOnPaceWhen(pace, now: now, locale: locale).map { ", back on pace \($0) if you pause" } ?? ""
+            let back = isStale ? "" : (backOnPaceWhen(pace, now: now, locale: locale).map { ", back on pace \($0) if you pause" } ?? "")
             state = "\(gap(pace, locale: locale)) over pace\(back)."
         case .onPace:
             state = left.map { "On pace, \($0)." } ?? "On pace."

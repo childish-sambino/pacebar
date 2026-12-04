@@ -12,11 +12,11 @@ The menu bar label reads `42% · 18%`, for the 5-hour limit and the hottest week
 
 The popover has a bar for each limit, including model-scoped weeks such as "Weekly (Sonnet)". Each bar has a pace notch at the share of the window that has passed, and a note on when the current burn would hit the limit. Stale bars keep their notch, which only depends on the clock, but the ahead-of-pace warning and the projection wait for fresh numbers.
 
-On an account whose only limit is a monthly spend, the row shows dollars, the days left, and how the spend sits against an even daily share of the limit: "$37 left today · on pace", "$246 under pace", or "⚠ $114 over pace" with when spending would get back on pace if you pause. The period comes from the API, or is the UTC month when the API sends no reset time. On pace means within 15% of the expected amount, or one day's share if that is more. The menu bar tooltip and VoiceOver carry the same sentence. Pro and Max accounts, including ones with usage credits, keep the plain percent bars.
+On an account whose only limit is a monthly spend, the row shows dollars, the days left, and how the spend sits against an even daily share of the limit: "$37 left today · on pace", "$246 under pace", or "⚠ $114 over pace" with when spending would get back on pace if you pause. The period comes from the API, or is the UTC month when the API sends no reset time. On pace means within 15% of the expected amount, or one day's share if that is more. The menu bar tooltip and VoiceOver carry the same sentence. Stale numbers keep these lines in gray, worked out from the last spend against the current time, but the over-pace warning and when spending would get back on pace wait for fresh numbers. Pro and Max accounts, including ones with usage credits, keep the plain percent bars.
 
 Notifications fire at 80% and 95%. One more fires per window when the current burn would hit the limit within an hour. That one is skipped in the first 10% of a window, and right after an 80% or 95% alert for the same row. A monthly spend row paced in dollars gets an over-pace alert instead when spend goes past the band. It comes back once spend is inside the band again, and fires at most once per day. Its 80% and 95% alerts add whether you're on pace.
 
-Pacebar polls every minute, or every 10 minutes while Claude Code's status line is supplying the 5-hour and weekly numbers (see below), and again when the popover opens if the numbers are more than a minute old. The Refresh button always fetches. If the endpoint answers 429, polling pauses until the later of its `Retry-After` (at most an hour) and a backoff of 2 minutes that doubles for each consecutive 429, up to 15 minutes. The backoff steps down only after a streak of successes. The footer says "Rate-limited · retry 6:12 PM". A failed network poll gets one retry after 10 seconds before a banner shows. A wake from sleep refreshes after 5 seconds. A second copy exits at launch.
+Pacebar polls every minute, every 5 minutes on an account whose only limit is monthly spend, or every 10 minutes while Claude Code's status line is supplying the 5-hour and weekly numbers (see below). It polls every minute while an error banner shows, and again when the popover opens if the numbers are more than a minute old. Numbers are stale after 3 minutes without an update, or 15 on a spend-only account: the label dims and the footer reads "As of 6:02 PM". The Refresh button always fetches. If the endpoint answers 429, polling pauses until the later of its `Retry-After` (at most an hour) and a backoff of 2 minutes that doubles for each consecutive 429, up to 15 minutes. The backoff steps down only after a streak of successes. The footer says "Rate-limited · retry 6:12 PM". A failed network poll gets one retry after 10 seconds before a banner shows. A wake from sleep refreshes after 5 seconds. A second copy exits at launch.
 
 ## Settings
 
@@ -24,7 +24,7 @@ Open Settings from the gear in the popover or with ⌘,. Spend-only accounts pac
 
 Work time counts whole days on the weekdays your region treats as working days, with no hours. Check other weekdays in or out, or turn on "Only count work hours" to set a start and end time. A day off counts as zero work time. Days off are an in-app list of local dates, plus any you keep in a file (see below), and a range drops off the in-app list once it is behind every pacing period. Nothing reads your calendar.
 
-On a spend-only account the menu bar label shows dollars spent by default. The "Menu bar" section in Settings, which appears only on that kind of account, can switch it to the pace instead: "$185 under", "On pace", or "$114 over"; the signed gap, such as "−$185" ("+" is over); what is left to spend today ("$37 left", or "Off hours" when no work time is left); or the percent used followed by the pace. Over pace puts an amber pill on the label in every style, and the 80% and 95% pills still show. The tooltip keeps the full sentence.
+On a spend-only account the menu bar label shows dollars spent by default. The "Menu bar" section in Settings, which appears only on that kind of account, can switch it to the pace instead: "$185 under", "On pace", or "$114 over"; the signed gap, such as "−$185" ("+" is over); what is left to spend today ("$37 left", or "Off hours" when no work time is left); or the percent used followed by the pace. Over pace puts an amber pill on the label in every style while the numbers are fresh, and the 80% and 95% pills still show. Stale numbers keep the style you chose, dimmed. The tooltip keeps the full sentence.
 
 ### Claude Code status line
 
@@ -131,6 +131,12 @@ It stores your pacing settings and a record of the alerts it has sent, in its pr
 
 ```bash
 log stream --level info --predicate 'subsystem == "io.github.childish-sambino.pacebar"'
+```
+
+Each poll's result (the HTTP status, any `Retry-After`, and when the next check is), polling cadence changes, and the numbers going stale or fresh again are logged at the default level, which macOS keeps, so you can look back at them:
+
+```bash
+log show --last 2h --predicate 'subsystem == "io.github.childish-sambino.pacebar"'
 ```
 
 Stdout and stderr go to `~/Library/Logs/Pacebar.log` for a source install and to `$(brew --prefix)/var/log/pacebar.log` for Homebrew.
