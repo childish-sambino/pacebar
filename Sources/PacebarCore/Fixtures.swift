@@ -242,6 +242,8 @@ public enum Fixtures {
         case spendOverPace = "spend-over-pace"
         case spendEarlyInMonth = "spend-early-in-month"
         case spendWeekend = "spend-weekend"
+        case spendSpentToday = "spend-spent-today"
+        case spendOffHoursAhead = "spend-off-hours-ahead"
         case spendStale = "spend-stale"
         case staleRateLimited = "stale-rate-limited"
         case statusLineFeed = "status-line-feed"
@@ -249,9 +251,10 @@ public enum Fixtures {
         /// The moment the scenario is drawn at.
         public var now: Date {
             switch self {
-            case .spendOnPace, .spendUnderPace, .spendOverPace, .spendStale: Fixtures.paceNow
+            case .spendOnPace, .spendUnderPace, .spendOverPace, .spendSpentToday, .spendStale: Fixtures.paceNow
             case .spendEarlyInMonth: Date(timeIntervalSince1970: 1_762_185_600)
             case .spendWeekend: Date(timeIntervalSince1970: 1_763_834_400)
+            case .spendOffHoursAhead: Date(timeIntervalSince1970: 1_762_624_800)
             // 11:02 AM Central, so the footer times have two-digit hours.
             case .staleRateLimited: Fixtures.now.addingTimeInterval(2 * 3600)
             default: Fixtures.now
@@ -261,7 +264,7 @@ public enum Fixtures {
         /// Only the dollar-paced scenarios have opted into work time.
         public var pacing: PacingSettings {
             switch self {
-            case .spendOnPace, .spendUnderPace, .spendOverPace, .spendEarlyInMonth, .spendWeekend, .spendStale: Fixtures.paceSettings
+            case .spendOnPace, .spendUnderPace, .spendOverPace, .spendEarlyInMonth, .spendWeekend, .spendSpentToday, .spendOffHoursAhead, .spendStale: Fixtures.paceSettings
             default: .default
             }
         }
@@ -330,6 +333,12 @@ public enum Fixtures {
             return initial.applying(.success(spendNullReset(usedMinor: 20000, percent: 20)), at: recent, locale: locale)
         case .spendWeekend:
             return initial.applying(.success(spendNullReset(usedMinor: 78000, percent: 78)), at: recent, locale: locale)
+        case .spendSpentToday:
+            // In band and ahead, with today's share spent.
+            return initial.applying(.success(spendNullReset(usedMinor: 68000, percent: 68)), at: recent, locale: locale)
+        case .spendOffHoursAhead:
+            // Saturday Nov 8 at noon, in band and $12 ahead, with no work time left today.
+            return initial.applying(.success(spendNullReset(usedMinor: 29000, percent: 29)), at: recent, locale: locale)
         case .spendStale:
             // Over pace as of 1:40 PM and rate-limited since, with the retry at 2:05: stale on a spend-only seat.
             return initial

@@ -25,11 +25,11 @@ private func lines(_ row: UsageRow, now: Date = Fixtures.paceNow) throws -> (mon
         #expect(row.projection(now: Fixtures.paceNow, timeZone: centralTime, locale: usEnglish) == nil)
     }
 
-    @Test func overPaceSaysWhenPausingGetsBack() throws {
+    @Test func overPaceSaysWhenPausingGetsBackToEven() throws {
         let row = spendRow(usedMinor: 76000)
         let text = try lines(row)
         #expect(text.pace == "$114 over pace")
-        #expect(text.secondary == "Back on pace Thu 2:26 PM if you pause")
+        #expect(text.secondary == "Back to even Thu 2:26 PM if you pause")
         // Over pace tints the row, but the threshold level is still normal.
         #expect(row.displayLevel(now: Fixtures.paceNow) == .warning)
         #expect(row.level == .normal)
@@ -102,7 +102,7 @@ private func lines(_ row: UsageRow, now: Date = Fixtures.paceNow) throws -> (mon
         #expect(Fixtures.state(.proWithSpend).label(now: Fixtures.now).help == "5-hour · weekly")
     }
 
-    @Test func staleNumbersKeepThePaceButNotTheWayBack() throws {
+    @Test func staleNumbersKeepThePaceButNotTheWayBackToEven() throws {
         let row = spendRow(usedMinor: 76000)
         let spend = try #require(row.spendPace(now: Fixtures.paceNow))
         let line = SpendText.paceLine(spend, now: Fixtures.paceNow, locale: usEnglish, isStale: true)
@@ -112,9 +112,122 @@ private func lines(_ row: UsageRow, now: Date = Fixtures.paceNow) throws -> (mon
         #expect(plain(spoken) == "Monthly spend: $760 of $1,000. $114 over pace. Resets Nov 30 at 6:00 PM. Out of date.")
     }
 
-    @Test func overPaceSpeaksTheWayBack() throws {
+    @Test func overPaceSpeaksTheWayBackToEven() throws {
         let row = spendRow(usedMinor: 76000)
         let label = row.accessibilityLabel(now: Fixtures.paceNow, timeZone: centralTime, locale: usEnglish, isStale: false)
-        #expect(plain(label) == "Monthly spend: $760 of $1,000. $114 over pace, back on pace Thu 2:26 PM if you pause. Resets Nov 30 at 6:00 PM.")
+        #expect(plain(label) == "Monthly spend: $760 of $1,000. $114 over pace, back to even Thu 2:26 PM if you pause. Resets Nov 30 at 6:00 PM.")
+    }
+
+    /// After hours on the 9-to-5 schedule, where the even share is $55.56 a day.
+    private let tuesdayEvening = moment(2025, 11, 18, 20)
+
+    @Test func aSpentDayShowsWhenPausingGetsBackToEven() throws {
+        let row = spendRow(usedMinor: 68000)
+        let text = try lines(row)
+        #expect(text.pace == "Nothing left today · on pace")
+        #expect(text.secondary == "Back to even Wed 10:55 AM if you pause")
+        let sentence = row.accessibilityLabel(now: Fixtures.paceNow, timeZone: centralTime, locale: usEnglish, isStale: false)
+        #expect(plain(sentence) == "Monthly spend: $680 of $1,000. On pace, nothing left today, back to even Wed 10:55 AM if you pause. Resets Nov 30 at 6:00 PM.")
+    }
+
+    @Test func moneyLeftTodayShowsNoTimeEvenWhenAhead() throws {
+        // $600 is $5 past the even share on the calendar clock, with $8 still to spend today.
+        let now = moment(2025, 11, 18, 14)
+        let row = spendRow(usedMinor: 60000, settings: .default, now: now)
+        let spend = try #require(row.spendPace(now: now))
+        #expect(spend.delta > 0 && spend.status == .onPace)
+        #expect(try lines(row, now: now).pace == "$8 left today · on pace")
+        #expect(try lines(row, now: now).secondary == nil)
+        #expect(plain(SpendText.sentence(title: "Monthly spend", spend, now: now, locale: usEnglish)) == "Monthly spend: $600 of $1,000. On pace, $8 left today.")
+        #expect(SpendText.label(.leftToday, row: row, spend, locale: usEnglish).segments == ["$8 left"])
+    }
+
+    @Test func aWorkdayEndingAt5SendsTheCatchUpToTheNextMorning() throws {
+        // Mon Nov 17, 2 PM on an 8-to-5 clock: 10.67 of 20 workdays are done, so the day's share ($550) is
+        // spent at $555. The $21.67 gap is 0.43 of a workday, of which 0.33 is left today and 0.9 hours falls on Tuesday.
+        var schedule = WorkSchedule()
+        schedule.usesHours = true
+        schedule.startMinute = 8 * 60
+        schedule.endMinute = 17 * 60
+        let now = moment(2025, 11, 17, 14)
+        let row = spendRow(usedMinor: 55500, settings: PacingSettings(schedule: schedule, monthlyByWorkTime: true), now: now)
+        let spend = try #require(row.spendPace(now: now))
+        let back = try #require(spend.backToEvenAt)
+        #expect(back > moment(2025, 11, 18, 8))
+        #expect(back < moment(2025, 11, 18, 12))
+        let line = SpendText.paceLine(spend, now: now, locale: usEnglish)
+        #expect(line.primary == "Nothing left today · on pace")
+        #expect(line.secondary.map(plain) == "Back to even Tue 8:54 AM if you pause")
+    }
+
+    @Test func aGapThatRoundsToZeroShowsNoTime() throws {
+        // Tue 8 PM, after hours: the 12 workdays done earn $666.67. Spending $0.33 past that rounds to $0.
+        let rounds = spendRow(usedMinor: 66700, now: tuesdayEvening)
+        let spend = try #require(rounds.spendPace(now: tuesdayEvening))
+        #expect(spend.delta > 0)
+        #expect(SpendText.paceLine(spend, now: tuesdayEvening, locale: usEnglish).secondary == nil)
+        #expect(SpendText.label(.leftToday, row: rounds, spend, locale: usEnglish).segments == ["Off hours"])
+        // Just before 5 PM the same tiny gap also finds today's share spent.
+        let late = moment(2025, 11, 18, 16, 59)
+        let probe = try #require(spendRow(usedMinor: 0, now: late).spendPace(now: late))
+        let tiny = spendRow(usedMinor: Int(((probe.expected + 0.4) * 100).rounded()), now: late)
+        let tinySpend = try #require(tiny.spendPace(now: late))
+        #expect(SpendText.paceLine(tinySpend, now: late, locale: usEnglish).primary == "Nothing left today · on pace")
+        #expect(SpendText.paceLine(tinySpend, now: late, locale: usEnglish).secondary == nil)
+        #expect(SpendText.label(.leftToday, row: tiny, tinySpend, locale: usEnglish).segments == ["$0 left"])
+    }
+
+    @Test func aBigEnoughGapAfterHoursShowsTheTimeInsteadOfOffHours() throws {
+        let row = spendRow(usedMinor: 67000, now: tuesdayEvening)
+        let spend = try #require(row.spendPace(now: tuesdayEvening))
+        #expect(SpendText.paceLine(spend, now: tuesdayEvening, locale: usEnglish).primary == "On pace")
+        #expect(SpendText.paceLine(spend, now: tuesdayEvening, locale: usEnglish).secondary.map(plain) == "Back to even Wed 9:28 AM if you pause")
+        #expect(SpendText.label(.leftToday, row: row, spend, locale: usEnglish).segments.map(plain) == ["Even Wed 9:28 AM"])
+        #expect(SpendText.label(.leftToday, row: row, spend, locale: usEnglish).levels == [.normal])
+    }
+
+    @Test func aCatchUpPastTheResetShowsNoTime() throws {
+        // At the limit the even share can never catch up before the reset.
+        let row = spendRow(usedMinor: 100_000)
+        let spend = try #require(row.spendPace(now: Fixtures.paceNow))
+        #expect(spend.backToEvenAt == nil)
+        let line = SpendText.paceLine(spend, now: Fixtures.paceNow, locale: usEnglish)
+        #expect(line.primary == "$354 over pace" && line.secondary == nil)
+        let sentence = SpendText.sentence(title: "Monthly spend", spend, now: Fixtures.paceNow, locale: usEnglish)
+        #expect(sentence == "Monthly spend: $1,000 of $1,000. $354 over pace.")
+        // The row's own critical level at the limit outranks the over-pace warning.
+        let label = SpendText.label(.leftToday, row: row, spend, locale: usEnglish)
+        #expect(label.segments == ["$0 left"] && label.levels == [.critical])
+        #expect(SpendText.alertSentence(spend, now: Fixtures.paceNow, timeZone: centralTime, locale: usEnglish) == "$354 over pace")
+    }
+
+    @Test func aRowThatRoundsToTheLimitKeepsDollarsOnTheLabel() throws {
+        // $996 of $1,000 reads 100% and "Limit reached", so the label says $0 left, not when it evens out.
+        let row = spendRow(usedMinor: 99_600)
+        let spend = try #require(row.spendPace(now: Fixtures.paceNow))
+        #expect(row.isBlocked && spend.backToEvenAt != nil)
+        let label = SpendText.label(.leftToday, row: row, spend, locale: usEnglish)
+        #expect(label.segments == ["$0 left"] && label.levels == [.critical])
+    }
+
+    @Test func aCatchUpSixDaysOutShowsTheDateAloneOnTheLabel() throws {
+        // Early on a calendar month, a big overspend takes most of the month to even out.
+        let now = moment(2025, 11, 3, 12)
+        let row = spendRow(usedMinor: 50000, settings: .default, now: now)
+        let spend = try #require(row.spendPace(now: now))
+        let label = SpendText.label(.leftToday, row: row, spend, locale: usEnglish)
+        #expect(label.segments.map(plain) == ["Even Nov 15"])
+        #expect(SpendText.paceLine(spend, now: now, locale: usEnglish).secondary.map(plain) == "Back to even Nov 15 6:00 PM if you pause")
+    }
+
+    @Test func staleNumbersLeaveOutTheTimeOnTheLabelToo() throws {
+        let row = spendRow(usedMinor: 68000)
+        let spend = try #require(row.spendPace(now: Fixtures.paceNow))
+        #expect(SpendText.label(.leftToday, row: row, spend, locale: usEnglish).segments.map(plain) == ["Even Wed 10:55 AM"])
+        let stale = SpendText.label(.leftToday, row: row, spend, locale: usEnglish, isStale: true)
+        #expect(stale.segments == ["$0 left"])
+        #expect(stale.levels == [.normal])
+        let sentence = SpendText.sentence(title: "Monthly spend", spend, now: Fixtures.paceNow, locale: usEnglish, isStale: true)
+        #expect(sentence == "Monthly spend: $680 of $1,000. On pace, nothing left today.")
     }
 }

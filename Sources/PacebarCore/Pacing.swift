@@ -8,7 +8,8 @@ public enum SpendLabelStyle: String, Codable, CaseIterable, Sendable {
     case pace
     /// "−$185", "±$0", or "+$114".
     case signed
-    /// What can still be spent today: "$37 today", or "Off today" when no work time is left.
+    /// What can still be spent today, "$37 left". Once that is spent while ahead of the even share, when it evens out
+    /// if spending pauses, "Even Tue 9:50 AM". "Off hours" when no work time is left and spend isn't ahead.
     case leftToday
     /// "54% · $185 under": the percent used, then the pace.
     case percentAndPace

@@ -96,13 +96,14 @@ struct SpendLabelSheet: View {
     let scheme: ColorScheme
 
     private static let columns: [(title: String, scenario: Fixtures.Scenario)] = [
-        ("under", .spendUnderPace), ("on pace", .spendOnPace), ("over", .spendOverPace), ("weekend", .spendWeekend), ("stale", .spendStale),
+        ("under", .spendUnderPace), ("on pace", .spendOnPace), ("over", .spendOverPace), ("weekend", .spendWeekend),
+        ("spent today", .spendSpentToday), ("off hours, ahead", .spendOffHoursAhead), ("stale", .spendStale),
     ]
     private static let names: [SpendLabelStyle: String] = [
         .dollars: "dollars", .pace: "pace", .signed: "signed", .leftToday: "leftToday", .percentAndPace: "percentAndPace",
     ]
     private static let nameWidth: CGFloat = 110
-    private static let cellWidth: CGFloat = 130
+    private static let cellWidth: CGFloat = 150
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

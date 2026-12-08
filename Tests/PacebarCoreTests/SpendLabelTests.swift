@@ -20,6 +20,8 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
 @Suite struct SpendLabelTests {
     // Under: $400 spent, $246 below the even share. On pace: $630, $16 below. Over: $760, $114 above.
     // Weekend: $780 on Saturday noon, $53 below, with no work time left today.
+    // Spent today: $680 on Tuesday at 2 PM, $34 ahead of the even share and $13 past today's share.
+    // Off hours ahead: $290 on Saturday noon, $12 ahead with no work time left.
     // Stale: the over-pace numbers, 20 minutes old.
     static let cases: [SpendLabelCase] = [
         (.dollars, .spendUnderPace, ["$400"], [.normal]),
@@ -36,12 +38,16 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
         (.signed, .spendWeekend, ["\u{2212}$53"], [.normal]),
         (.leftToday, .spendUnderPace, ["$267 left"], [.normal]),
         (.leftToday, .spendOnPace, ["$37 left"], [.normal]),
-        (.leftToday, .spendOverPace, ["$0 left"], [.warning]),
+        (.leftToday, .spendOverPace, ["Even Thu 2:26 PM"], [.warning]),
         (.leftToday, .spendWeekend, ["Off hours"], [.normal]),
+        (.leftToday, .spendSpentToday, ["Even Wed 10:55 AM"], [.normal]),
+        (.leftToday, .spendOffHoursAhead, ["Even Mon 10:45 AM"], [.normal]),
         (.percentAndPace, .spendUnderPace, ["40%", "$246 under"], [.normal, .normal]),
         (.percentAndPace, .spendOnPace, ["63%", "On pace"], [.normal, .normal]),
         (.percentAndPace, .spendOverPace, ["76%", "$114 over"], [.normal, .warning]),
         (.percentAndPace, .spendWeekend, ["78%", "On pace"], [.normal, .normal]),
+        (.dollars, .spendSpentToday, ["$680"], [.normal]),
+        (.pace, .spendSpentToday, ["On pace"], [.normal]),
         (.dollars, .spendStale, ["$760"], [.normal]),
         (.pace, .spendStale, ["$114 over"], [.normal]),
         (.signed, .spendStale, ["+$114"], [.normal]),
@@ -51,7 +57,7 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
 
     @Test(arguments: cases) func eachStyleReadsAndTintsPerPaceState(_ c: SpendLabelCase) {
         let model = label(c.style, c.scenario)
-        #expect(model.segments == c.segments, "\(c.style) \(c.scenario)")
+        #expect(model.segments.map(plain) == c.segments, "\(c.style) \(c.scenario)")
         #expect(model.levels == c.levels, "\(c.style) \(c.scenario)")
         #expect(model.level == c.levels.max())
         #expect(model.dimmed == (c.scenario == .spendStale), "\(c.style) \(c.scenario)")
@@ -112,7 +118,7 @@ typealias SpendLabelCase = (style: SpendLabelStyle, scenario: Fixtures.Scenario,
             #expect(model.help == plain.help)
             #expect(model.accessibilityText == plain.accessibilityText)
         }
-        // Stale numbers keep the sentence in every style, without when pausing gets back on pace.
+        // Stale numbers keep the sentence in every style, without when pausing gets back to even.
         for style in SpendLabelStyle.allCases {
             let stale = label(style, .spendStale)
             #expect(stale.help == "Monthly spend: $760 of $1,000. $114 over pace. Out of date.", "\(style)")

@@ -161,7 +161,7 @@ private func paced(_ percent: Double, left: TimeInterval, reset: Date? = nil) ->
         let alert = try #require(ledger.evaluate([spend(760, now: Fixtures.paceNow)], now: Fixtures.paceNow).first)
         let words = text(alert, now: Fixtures.paceNow)
         #expect(words.title == "Monthly spend is over pace")
-        #expect(words.body == "$114 over pace. Pause until Thu 2:26 PM to get back on pace. Resets Nov 30, 6:00 PM.")
+        #expect(words.body == "$114 over pace. Pause until Thu 2:26 PM to get back to even. Resets Nov 30, 6:00 PM.")
     }
 
     @Test func aThresholdAlertCarriesTheOverPaceNewsAndNothingFollowsIt() throws {
@@ -170,7 +170,7 @@ private func paced(_ percent: Double, left: TimeInterval, reset: Date? = nil) ->
         let alert = try #require(ledger.evaluate([spend(810, now: now)], now: now).first)
         #expect(alert.threshold == 80)
         #expect(text(alert, now: now).title == "Monthly spend at 81%")
-        #expect(text(alert, now: now).body == "$164 over pace. Pause until Fri 1:38 PM to get back on pace. Resets Nov 30, 6:00 PM.")
+        #expect(text(alert, now: now).body == "$164 over pace. Pause until Fri 1:38 PM to get back to even. Resets Nov 30, 6:00 PM.")
         #expect(ledger.evaluate([spend(810, now: now.addingTimeInterval(60))], now: now.addingTimeInterval(60)).isEmpty)
     }
 

@@ -458,6 +458,11 @@ public enum ResetText {
         return calendar.isDate(date, inSameDayAs: now) ? "at \(text)" : text
     }
 
+    /// "Dec 2", the date alone.
+    public static func day(_ date: Date, timeZone: TimeZone, locale: Locale) -> String {
+        date.formatted(style(timeZone, locale).month(.abbreviated).day())
+    }
+
     /// A month-scale reset with its time: "Nov 30 at 6:00 PM", or "Dec 1" at local midnight.
     public static func monthDay(_ date: Date, timeZone: TimeZone, locale: Locale) -> String {
         let day = date.formatted(style(timeZone, locale).month(.abbreviated).day())

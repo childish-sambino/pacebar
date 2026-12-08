@@ -121,6 +121,8 @@ private func liveState(at date: Date) -> UsageViewState {
         .spendOverPace: Expected(segments: ["$760"], level: .warning, dimmed: false),
         .spendEarlyInMonth: Expected(segments: ["$200"], level: .warning, dimmed: false),
         .spendWeekend: Expected(segments: ["$780"], level: .normal, dimmed: false),
+        .spendSpentToday: Expected(segments: ["$680"], level: .normal, dimmed: false),
+        .spendOffHoursAhead: Expected(segments: ["$290"], level: .normal, dimmed: false),
         .spendStale: Expected(segments: ["$760"], level: .normal, dimmed: true),
         .staleRateLimited: Expected(segments: ["40%", "49%"], level: .normal, dimmed: true),
         .statusLineFeed: Expected(segments: ["52%", "50%"], level: .normal, dimmed: false),

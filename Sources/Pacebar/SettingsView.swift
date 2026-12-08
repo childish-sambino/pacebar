@@ -192,7 +192,7 @@ struct PacingForm: View {
         case .dollars: "Dollars spent ($271)"
         case .pace: "Pace ($185 under)"
         case .signed: "Signed pace (\u{2212}$185, + is over)"
-        case .leftToday: "Left today ($37 left)"
+        case .leftToday: "Left today ($37 left, then Even Tue 9:50 AM)"
         case .percentAndPace: "Percent and pace (54% \u{00B7} $185 under)"
         }
     }
