@@ -21,6 +21,10 @@ enum SecurityTool {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        // `waitUntilExit()` on a dispatch thread can miss the exit and block forever, which wedges every later
+        // read behind it. The termination handler fires from the exit itself, so wait on that instead.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do {
             try process.run()
         } catch {
@@ -31,7 +35,7 @@ enum SecurityTool {
         let data = await withCheckedContinuation { (continuation: CheckedContinuation<Data, Never>) in
             DispatchQueue.global().async {
                 let data = running.pipe.fileHandleForReading.readDataToEndOfFile()
-                running.process.waitUntilExit()
+                exited.wait()
                 continuation.resume(returning: data)
             }
         }
